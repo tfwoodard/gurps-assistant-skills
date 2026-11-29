@@ -32,7 +32,8 @@ The plan (kept in Drive beside the source, never in the repo):
      "not_traits": [{"page": 32, "text": "Mental, Physical, and Social"}],
      "intro": {"name": "Advantages"},
      "rename": [{"page": 110, "name": "Armor Divisor", "to": "Armor Divisor (Limitation)"}],   (+ "section" when two share a page)
-     "leave_out_lines": [{"page": 52, "text": "GURPS", "why": "lettering in the picture"}]}
+     "leave_out_lines": [{"page": 52, "text": "GURPS", "why": "lettering in the picture"}],
+     "leave_out_areas": [{"page": 21, "top": 371, "why": "an advert"}]}   (+ "bottom")
 
 `whole_words` lists words broken at a line's end that are one word, where the converter kept the
 hyphen for want of evidence (the report's `hyphens_kept` gives each such case and why);
@@ -45,7 +46,8 @@ trait another name than the one printed, where two different things in one categ
 trait twice in a chapter, the second gets a `slug` and a `relation` there instead of a new name:
 {"page": 165, "name": "Minor Addiction", "section": "Physical Quirks", "slug": "minor-addiction-physical",
  "relation": {"role": "reprint-of", "to": "disadvantages/minor-addiction"}}. `leave_out_lines` are
-single lines that are not text of the chapter.
+single lines that are not text of the chapter; `leave_out_areas` every line of a page whose top is
+at or below `top` (and above `bottom`, when given): an advert set across the foot of a page.
 
 A box that is a table on a tinted panel of its own (the layout marks it `bands`) belongs to an
 entry: `into` names it, and `under` a heading in it to put the table straight after, or `after_text`
@@ -88,6 +90,16 @@ can also say:
   * `"no_cost_line": true` for a list whose traits print no line of their own because the
     section's text gives one cost for all (perks), with that cost under `fields`;
   * `"name_size"` for the size its traits' names are set in, when it is not the chapter's;
+  * `"members": {"name_size": 11.0}` for a list whose traits may sit in groups: a name with no cost
+    line, over traits set at this smaller size, each with its cost line (set in the same size, the
+    two read as one heading). The group is an entry of its own (`group: true`, no cost), each of its
+    traits `adds-to` it and is read under it, up to the next name at the list's own size; the
+    report's `trait_groups` lists them. A trait with a cost can hold such traits too (its examples:
+    an Anti-Talent over the Anti-Talents it gives): they add to it;
+  * `"pointers": true` for a list that names a trait again where the alphabet puts it, over a single
+    "See ..." line and no cost: the line is its `see`. A pointer whose write-up has its name in the
+    chapter (a group's trait) takes the slug `<slug>-list` and `adds-to` the write-up; the report's
+    `pointers` lists every one;
   * `"line": "points"` for a template's point total, read into `points`.
 
 A section can be a list of creatures instead: `"creatures": {"kind": "animal", "name_size": 10.9,
@@ -141,6 +153,8 @@ SPELL_CLASS = r'(?:Regular|Area|Information|Special|Missile|Melee|Blocking|Encha
 # a spell's line: its classes, then what resists it, as printed ("Regular; Resisted by HT")
 SPELL_LINE = re.compile(r'^(?P<spell_class>' + SPELL_CLASS + r'(?:; ' + SPELL_CLASS + r')*)(?:; (?P<resisted>Resist.*))?$')
 SEE = re.compile(r'^see\b', re.I)
+# a cost line set in the size of the name over it (a group's traits): "5 points/level", "10 or 15 points"
+COST_LIKE = re.compile(r'^[-+−–]?\d[\d,.]*(?:\s*(?:or|to)\s*[-+−–]?\d[\d,.]*)?\s+points?\b|^Variable$', re.I)
 # a paragraph that opens with a label in bold or italic ("*Body of Air:* Your body ...")
 LABELLED = re.compile(r'^(?P<marks>\*{1,3})(?P<label>[^*:]{2,60})(?::(?P=marks)|(?P=marks):)\s*(?P<rest>.*)$', re.S)
 
@@ -165,6 +179,12 @@ def ends_open(l):
     """A heading line that ends on a joining word ("LAMPS OF"): the heading goes on below."""
     words = plain(l['text']).lower().split()
     return bool(words) and words[-1] in SMALL_WORDS
+
+
+def see_only(lines):
+    """A trait's text that is a pointer and nothing else: one short "See ..." paragraph."""
+    return bool(lines) and len(lines) <= 3 and not any(l.get('heading') for l in lines) and \
+        bool(SEE.match(' '.join(l['text'].strip() for l in lines)))
 
 
 def group_headings(lines, is_heading):
@@ -228,6 +248,14 @@ def convert_chapter(layout, plan, taken=None, words=None, dictionary=None, skill
         for l in hit:
             report['left_out'].append({'page': l['page'], 'text': l['text'], 'why': spec['why']})
         lines = [l for l in lines if not any(l is h for h in hit)]
+    for spec in plan.get('leave_out_areas', []):
+        def inside(l):
+            return l['page'] == spec['page'] and l['top'] >= spec['top'] and l['top'] < spec.get('bottom', float('inf'))
+        hit = [l for l in lines if inside(l)]
+        if not hit:
+            report['errors'].append(f'plan leave_out_areas: no line on p{spec["page"]} from {spec["top"]}')
+        report['left_out'] += [{'page': l['page'], 'text': l['text'], 'why': spec['why']} for l in hit]
+        lines = [l for l in lines if not inside(l)]
     standfirst = plan.get('intro', {}).get('standfirst', 0)
     if standfirst:
         # an opening set large, over the chapter's text: the intro's first paragraph, no heading
@@ -264,6 +292,7 @@ def convert_chapter(layout, plan, taken=None, words=None, dictionary=None, skill
     trait_sections = {(s['page'], s['heading'].lower()): s for s in plan.get('sections', [])}
     used_sections = set()
     entries = list(table_entries)           # (category, entry)
+    pointer_entries = []                    # (category, entry): a name over a "See ..." line
     used_hanging = set()
 
     def add(category, name, first, section, fields, content_lines, level, base_size, extra=None):
@@ -385,11 +414,21 @@ def convert_chapter(layout, plan, taken=None, words=None, dictionary=None, skill
         t = spec['traits']
         # split the section at its trait names
         starts = []
+        members = t.get('members') or {}
+        member_at = {}           # start index -> where its cost begins: a group's trait, set smaller under it
         for j, (k, run) in enumerate(inner):
-            if k == 'heading' and near(run[0]['size'], t.get('name_size', name_size)) and \
-                    (run[0]['page'], heading_text(run)) not in not_traits and \
-                    (run[0]['page'], heading_text(run)) not in {(e['page'], e['text']) for e in plan.get('trait_ends', [])}:
+            if k != 'heading' or (run[0]['page'], heading_text(run)) in not_traits or \
+                    (run[0]['page'], heading_text(run)) in {(e['page'], e['text']) for e in plan.get('trait_ends', [])}:
+                continue
+            if near(run[0]['size'], t.get('name_size', name_size)):
                 starts.append(j)
+            elif members and near(run[0]['size'], members['name_size']):
+                # its name and its cost line are set in one size, so they read as one heading
+                c = next((i for i, l in enumerate(run) if i and COST_LIKE.match(l['text'].strip())), None)
+                if c is not None:
+                    starts.append(j)
+                    member_at[j] = c
+        group = None             # (category, slug, name) of the group whose traits follow
         intro = [l for _, run in inner[:starts[0] if starts else len(inner)] for l in run]
         # A heading the plan says ends the trait before it ("ESP Abilities" after "ESP Talent"):
         # what follows it, up to the next trait, is the section's, not the trait's.
@@ -411,6 +450,11 @@ def convert_chapter(layout, plan, taken=None, words=None, dictionary=None, skill
                                        'why': 'a heading with nothing under it but other entries'})
         for m, j in enumerate(starts):
             name_run = inner[j][1]
+            member_cost = []
+            if j in member_at:
+                name_run, member_cost = name_run[:member_at[j]], name_run[member_at[j]:]
+            elif group:
+                group = None                      # a trait at the list's own size closes the group
             # as printed, an asterisk after it too (plain() would take that for a mark of emphasis)
             printed = ' '.join(l['text'].strip() for l in name_run)
             name, types, tail = split_name(printed, icons)
@@ -440,8 +484,9 @@ def convert_chapter(layout, plan, taken=None, words=None, dictionary=None, skill
                     again['relations'] = [renames[key]['relation']]
             rest = [l for _, run in inner[j + 1:cut.get(j, starts[m + 1] if m + 1 < len(starts) else len(inner))]
                     for l in run]
-            cost_lines = []
-            while not t.get('no_cost_line') and rest and near(rest[0]['size'], cost_size) and rest[0].get('heading') and \
+            cost_lines = list(member_cost)
+            while not member_cost and not t.get('no_cost_line') and rest and near(rest[0]['size'], cost_size) and \
+                    rest[0].get('heading') and \
                     rest[0]['page'] == (cost_lines or name_run)[-1]['page'] and \
                     0 < rest[0]['baseline'] - (cost_lines or name_run)[-1]['baseline'] < 1.8 * name_size and \
                     len(cost_lines) < 3 and (not cost_lines or abs(rest[0]['x1'] - cost_lines[0]['x1']) < 2.5):
@@ -462,6 +507,15 @@ def convert_chapter(layout, plan, taken=None, words=None, dictionary=None, skill
                     report['errors'].append(f'p{page}: {name!r} has no text')
                     continue
                 cost = None
+            elif not cost_lines and t.get('pointers') and see_only(rest):
+                # a name over a single "See ..." line: a pointer to a write-up elsewhere
+                cost = None
+                fields['see'] = ' '.join(l['text'].strip() for l in rest)
+            elif not cost_lines and members and j not in member_at and m + 1 < len(starts) and \
+                    starts[m + 1] in member_at:
+                # a name with no cost over traits set smaller: the group they belong to
+                cost = None
+                fields['group'] = True
             elif not cost_lines:
                 report['errors'].append(f'p{page}: {name!r} has no cost line under its name; if it is not a '
                                         f'trait, list it in the plan\'s not_traits')
@@ -517,8 +571,24 @@ def convert_chapter(layout, plan, taken=None, words=None, dictionary=None, skill
                     # a template among the traits (a character's alternate form): its line is its points
                     fields['points'] = fields.pop('cost')
                     fields.pop('leveled', None)
-            entry = add(category, name, name_run[0], title, fields, rest, name_run[0].get('heading', level + 1),
-                        t.get('name_size', name_size), again)
+            if j in member_at and group:
+                # a group's trait: read under the group, and adding to it
+                again.setdefault('relations', []).append({'role': 'adds-to', 'to': f'{group[0]}/{group[1]}'})
+                report['trait_groups'][-1]['members'].append(name)
+            elif j in member_at:
+                report['errors'].append(f'p{page}: {name!r} is set at the size of a group\'s traits, under no group')
+                continue
+            entry = add(category, name, name_run[0], group[2] if group and j in member_at else title, fields, rest,
+                        name_run[0].get('heading', level + 1),
+                        members['name_size'] if j in member_at else t.get('name_size', name_size), again)
+            if members and j not in member_at and m + 1 < len(starts) and starts[m + 1] in member_at:
+                # traits set smaller under it: a group's (a name with no cost), or a trait's own
+                # examples or variants (a name with one)
+                group = (category, entry['slug'], name)
+                report.setdefault('trait_groups', []).append({'group': f'{category}/{entry["slug"]}', 'page': page,
+                                                              'members': []})
+            if 'see' in fields and cost is None:
+                pointer_entries.append((category, entry))
             # labelled paragraphs the list gives each trait ("Defaults: IQ-5 or ..."): fields too,
             # as printed; they stay in the text where they are. Only the trait's own, which the
             # list sets in one place (its `fields_from`): at the start of the text, before anything
@@ -755,6 +825,20 @@ def convert_chapter(layout, plan, taken=None, words=None, dictionary=None, skill
         owner['content'] = keep
         entries += [(category, e) for e in new]
         report.setdefault('split', []).append({'entry': ref, 'into': [e['name'] for e in new]})
+
+    # --- pointers to a write-up of the same name in the chapter --------------------------------
+    # A list may name a trait again where the alphabet puts it, pointing to its write-up under a
+    # group ("Born Sailor: See Nautical Talents"). The write-up keeps the trait's slug; the pointer
+    # takes "-list" after it, as the Basic Set's list pointers do, and adds to the write-up.
+    for category, e in pointer_entries:
+        target = next((x for c_, x in entries if c_ == category and x is not e and x['slug'] == e['slug']), None)
+        if target is None:
+            report.setdefault('pointers', []).append({'entry': f'{category}/{e["slug"]}', 'see': e['fields']['see']})
+            continue
+        e['slug'] = f'{e["slug"]}-list'
+        e.setdefault('relations', []).append({'role': 'adds-to', 'to': f'{category}/{target["slug"]}'})
+        report.setdefault('pointers', []).append({'entry': f'{category}/{e["slug"]}', 'see': e['fields']['see'],
+                                                  'to': f'{category}/{target["slug"]}'})
 
     # --- slugs, the plan's own notes on entries, names shared with other sources --------------
     seen = {}

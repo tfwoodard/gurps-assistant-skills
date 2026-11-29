@@ -1287,6 +1287,7 @@ def page_lines(page, page_no, icon_fonts=(), marks=None, shapes=None, regions=No
     else:
         out = order_lines(body, gutters, page_no, page.height, full_rows, notes_under)
     keep_run_on(out, page_no, page.height)
+    keep_run_in(out, page_no, page.height)
     if aside_chars:
         asides = order_lines(make_words(aside_chars, page.height), (), page_no, page.height)
         for l in asides:
@@ -1344,6 +1345,23 @@ def page_lines(page, page_no, icon_fonts=(), marks=None, shapes=None, regions=No
             regions.append(region)
             out += sl
     return out, gutters
+
+
+def keep_run_in(lines, page_no, height):
+    """A column's first line set up in the head margin is still body text, not a running head,
+    when the column carries straight on under it: the next line sits one line below it, in the same
+    column (a book whose text starts high on the page: a paragraph's line, or a trait's name over
+    its cost set flush right)."""
+    # (Furniture keeps its place in the reading order, so the line under it is looked for, not
+    # taken as the next; from the lowest up, as a line kept may carry on the one over it.)
+    high = [l for l in lines if l['furniture'] and l['top'] < height * MARGIN_TOP and l['text'].strip() != str(page_no)]
+    for l in sorted(high, key=lambda l: -l['baseline']):
+        under = [n for n in lines if not n['furniture'] and n['column'] == l['column'] and n['baseline'] > l['baseline']]
+        if not under:
+            continue
+        nxt = min(under, key=lambda n: n['baseline'])
+        if nxt['baseline'] - l['baseline'] <= 1.6 * max(l['size'], nxt['size']):
+            l['furniture'] = False
 
 
 def keep_run_on(lines, page_no, height):

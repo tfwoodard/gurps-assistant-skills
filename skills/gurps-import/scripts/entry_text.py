@@ -661,7 +661,7 @@ def block_fields(seg, labels, report, name):
 
 # --- tables set in the text, without rules ---------------------------------------------------
 
-ROW_LEADING = 1.35       # x the type size: lines further apart than this are not rows of one table
+ROW_LEADING = 1.4       # x the type size: lines further apart than this are not rows of one table
 COLUMN_GAP = 0.5         # x the type size: the least width of the blank between two columns (a word space is about a quarter)
 ALIGN_TOLERANCE = 2.5    # points: how far a column's cells may stray from its common edge or centre
 PHRASE_GAP = 0.8         # x the type size: words of a header further apart than this are different phrases
@@ -921,9 +921,13 @@ def read_grouped_table(header, rows, empty=(), fold=None):
     # those names: a name over its own column can happen to sit centred on a run's cells.
     # And it reaches past its own column's names below on both sides, as a name's first line
     # ("Oil per" over "Night" / "Burned") does not.
+    # It is far wider than they are, too: a name's first line a little longer than its second
+    # ("Reaction" over "Bonus") can happen to sit centred on a run.
     for li, name, mid, c in single:
         below = [n for n in names[c] if n[0] > li]
         if not below or not (name[2] < min(n[2] for n in below) - 1 and name[3] > max(n[3] for n in below) + 1):
+            continue
+        if name[3] - name[2] < 1.5 * (max(n[3] for n in below) - min(n[2] for n in below)):
             continue
         runs = [(b - a, a, b) for a in range(c + 1) for b in range(c, ncols)
                 if b > a and all(any(n[0] > li for n in names[k]) for k in range(a, b + 1)) and
@@ -979,7 +983,10 @@ def read_grouped_table(header, rows, empty=(), fold=None):
     first_lines, merged, starts = [], [], []
     for r, l, s in zip(grid, rows, s2):
         # (a group's heading parts the rows: a line under it starts a row of its own)
-        if merged and not r[0] and any(r[1:]) and not any(starts[-1] < n <= s for n, _ in group_lines):
+        # A line with nothing but its first column, set in from that column's edge under a row,
+        # carries on the row's name, its cells on the row's first line ("Superior" / "  Balance").
+        if merged and (not r[0] and any(r[1:]) or name_only(r) and r[0][0][1] - left >= 0.5 * size) and \
+                not any(starts[-1] < n <= s for n, _ in group_lines):
             for c in range(ncols):
                 merged[-1][0][c] = merged[-1][0][c] + r[c]
             merged[-1][1].append(l)
@@ -1113,6 +1120,15 @@ def with_text_tables(lines, report, where):
                 nxt['column'] == first['column'] and nxt.get('box') == first.get('box') and
                 0 < nxt['baseline'] - prev['baseline'] <= ROW_LEADING * first['size'])
 
+    def group_heading(lines, j, prev, first):
+        # (set off by a line's space above it, at most)
+        h = lines[j]
+        if not h.get('heading') or h['size'] > 1.3 * first['size'] or j + 1 >= len(lines) or h.get('block'):
+            return False
+        return (h['page'] == first['page'] and h['column'] == first['column'] and h.get('box') == first.get('box') and
+                0 < h['baseline'] - prev['baseline'] <= 2.5 * h['size'] and
+                follows(lines[j + 1], h, first) and not is_table_header(lines[j + 1]))
+
     out, i = [], 0
     while i < len(lines):
         l = lines[i]
@@ -1127,8 +1143,10 @@ def with_text_tables(lines, report, where):
             j += 1
         rows, prev = [], headers[-1]
         # A line starting with a note's mark ("* Only by day.") is the table's note, set under
-        # its rows: it and what follows stay text.
-        while j < len(lines) and not is_table_header(lines[j]) and follows(lines[j], prev, l) and \
+        # its rows: it and what follows stay text. A heading set a little larger than the rows,
+        # with a row under it, is a group heading among them ("Lamps" over the rows of lamps).
+        while j < len(lines) and not is_table_header(lines[j]) and \
+                (follows(lines[j], prev, l) or group_heading(lines, j, prev, l)) and \
                 not (lines[j].get('words') and TABLE_NOTE.match(lines[j]['words'][0][0])):
             rows.append(lines[j])
             prev = lines[j]

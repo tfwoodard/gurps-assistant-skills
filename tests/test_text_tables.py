@@ -457,6 +457,45 @@ class TextTableTest(unittest.TestCase):
         self.assertEqual(len(out), 3)
         self.assertEqual(report.get('tables', []), [])
 
+    def test_a_name_carried_onto_a_line_set_in_under_it_joins_its_row(self):
+        t = table([[(70, 'Ladder'), (160, 'Climbing')],
+                   [(70, 'Long'), (160, 'Rope Work')],
+                   [(79, 'Rope-Ladder')],                 # the name carried on, set in; its cells above
+                   [(70, 'Wall'), (160, 'Climbing')]],
+                  [(70, 'Climb'), (160, 'Skill')])
+        out, report = self.read(t)
+        self.assertEqual(report['errors'], [])
+        self.assertEqual(out[0]['block']['rows'], [['Ladder', 'Climbing'], ['Long Rope-Ladder', 'Rope Work'],
+                                                   ['Wall', 'Climbing']])
+
+    def test_group_headings_set_larger_with_space_above_them_stay_in_the_table(self):
+        lines = [line(200.0, [(70, 'Level'), (140, 'Bonus')], True)]
+        y = 200.0
+        for group, rows in (('Even', ['1', '2']), ('Steep', ['1', '2', '10'])):
+            y += 22.0
+            g = line(y, [(60, group)])
+            g['heading'], g['size'] = 5, 11.0
+            lines.append(g)
+            for k, r in enumerate(rows):
+                y += 13.1 if r == '10' else 12.0 if k == 0 else 11.0     # a row set a little further down
+                lines.append(line(y, [(74 if len(r) == 1 else 70, r), (140, '+' + r)]))
+        out, report = self.read(lines)
+        self.assertEqual(report['errors'], [])
+        block = out[0]['block']
+        self.assertEqual(block['rows'], [['1', '+1'], ['2', '+2'], ['1', '+1'], ['2', '+2'], ['10', '+10']])
+        self.assertEqual(block['groups'], [{'before': 0, 'text': 'Even'}, {'before': 2, 'text': 'Steep'}])
+
+    def test_a_names_first_line_a_little_wider_than_its_second_is_no_banner(self):
+        # ("Smokes" overhangs "Bonus" a little, and happens to sit centred on columns 2 to 4)
+        lines = [line(200.0, [(74, 'Wick'), (117, 'Flame'), (172.6, 'Smokes'), (251, 'Burning')], True),
+                 line(211.0, [(76, 'Size'), (114, 'Height'), (175, 'Bonus'), (259, 'Time')], True),
+                 line(222.0, [(84, '1'), (122, '+1'), (183, '+1'), (260, '-10%')]),
+                 line(233.0, [(84, '2'), (122, '+2'), (183, '+2'), (260, '-20%')])]
+        out, report = self.read(lines)
+        self.assertEqual(report['errors'], [])
+        self.assertEqual(out[0]['block']['columns'], ['Wick Size', 'Flame Height', 'Smokes Bonus', 'Burning Time'])
+        self.assertNotIn('banners', out[0]['block'])
+
 
 if __name__ == '__main__':
     unittest.main()
