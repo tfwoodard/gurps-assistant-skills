@@ -204,5 +204,36 @@ class SpellLineTest(unittest.TestCase):
         self.assertIsNone(convert_traits.SPELL_LINE.match('Regular; Lamp-lit only'))
 
 
+class BoxIntoAndPagedNamesTest(unittest.TestCase):
+    def test_a_frame_into_a_section_and_two_sections_of_one_name_named_apart(self):
+        p = Page()
+        p.line('WICK RUNES', size=20.0, heading=2, bold=True)
+        p.para('The wick runes are an old script.')
+        p.line('READING THE WICK', size=20.0, heading=2, bold=True)
+        p.para('Hold it to the light.')
+        p.at(page=11, y=80.0)
+        p.line('LAMP RUNES', size=20.0, heading=2, bold=True)
+        p.para('Lamp runes are newer.')
+        p.line('READING THE WICK', size=20.0, heading=2, bold=True)
+        p.para('Hold it to the dark.')
+        p.at(page=10, box='10.1', y=500.0)
+        p.line('Wick Runes', size=14.0, heading=3, bold=True)            # a frame titled as the section
+        p.para('Each rune drawn with its meaning.')
+        doc = {'lines': p.lines, 'regions': [{'id': '10.1', 'kind': 'box', 'page': 10, 'bbox': [50, 480, 400, 560]}]}
+        plan = {'source': 'ML', 'chapter': 'ch9', 'name_size': 14.0, 'cost_size': 11.0, 'icons': [],
+                'boxes': {'10.1': {'into': 'rules/wick-runes'}},
+                'entries': {'rules/reading-the-wick@10': {'name': 'Reading the Wick (Wick Runes)'}}}
+        entries, report = convert_traits.convert_chapter(json.loads(json.dumps(doc)), plan)
+        # the paged key names the first, on p10; the second, on p11, keeps its name
+        by = {f'{c}/{e["slug"]}': e for c, e in entries}
+        self.assertEqual(report['errors'], [])
+        self.assertIn('rules/reading-the-wick-wick-runes', by)
+        self.assertEqual(by['rules/reading-the-wick-wick-runes']['fields']['printed_name'], 'Reading the Wick')
+        self.assertIn('rules/reading-the-wick', by)
+        self.assertEqual([b.get('text') for b in by['rules/wick-runes']['content']],
+                         ['The wick runes are an old script.', 'Wick Runes', 'Each rune drawn with its meaning.'])
+        self.assertEqual(report['boxes_into'], [{'box': '10.1', 'into': 'rules/wick-runes'}])
+
+
 if __name__ == '__main__':
     unittest.main()

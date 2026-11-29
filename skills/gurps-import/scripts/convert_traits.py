@@ -711,8 +711,10 @@ def convert_chapter(layout, plan, taken=None, words=None, dictionary=None, skill
         if region.get('kind') == 'table':
             report['errors'].append(f'box {bid} (p{region["page"]}) is a ruled table: this converter does not read tables yet')
             continue
-        if region.get('bands'):
+        if region.get('bands') and not bp.get('as_text'):
             # A table on a tinted panel of its own, set beside or under the trait it belongs to
+            # (`as_text` reads it as a panel's text instead: two tables in one panel, each under
+            # its own title)
             # and often wider than a column. The page does not say whose it is; the plan does.
             target = bp.get('into')
             if not target and bp.get('name'):
@@ -791,6 +793,17 @@ def convert_chapter(layout, plan, taken=None, words=None, dictionary=None, skill
                                   if 0 <= j < len(blocks) and blocks[j]['type'] == 'paragraph']
             continue
         bruns = group_headings(bl, lambda l: bool(l.get('heading')))
+        if bp.get('into'):
+            # A panel that belongs in a section of the text (a table under its own title, framed
+            # beside the section that explains it): its title and text go at that entry's end.
+            owner = next((e for c, e in entries if f'{c}/{e["slug"]}' == bp['into']), None)
+            if owner is None:
+                report['errors'].append(f'box {bid} (p{region["page"]}): the plan puts it `into` {bp["into"]}, '
+                                        f'which is no entry of the chapter')
+                continue
+            owner['content'] += read_blocks(bp['into'], bl)
+            report.setdefault('boxes_into', []).append({'box': bid, 'into': bp['into']})
+            continue
         if bp.get('continues'):
             # A panel carrying on one before it, on the next page, under its title again with
             # "(cont'd)": its text goes on at the end of that entry, and the repeated title is
@@ -886,6 +899,11 @@ def convert_chapter(layout, plan, taken=None, words=None, dictionary=None, skill
         if paged in plan.get('entries', {}):
             used_plans.add(paged)
             ep = plan['entries'][paged]
+            if ep.get('name') and ep['name'] != e['name']:
+                # one of two sections of one name, named apart (each with what it is a part of)
+                e['fields']['printed_name'] = e['name']
+                e['name'], e['slug'] = ep['name'], slugify(ep['name'])
+                ref = f'{category}/{e["slug"]}'
             if ep.get('slug'):
                 e['slug'] = ep['slug']
                 ref = f'{category}/{e["slug"]}'
