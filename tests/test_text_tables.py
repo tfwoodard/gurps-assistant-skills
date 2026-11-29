@@ -457,6 +457,115 @@ class TextTableTest(unittest.TestCase):
         self.assertEqual(len(out), 3)
         self.assertEqual(report.get('tables', []), [])
 
+    def test_a_name_carried_onto_a_line_set_in_under_it_joins_its_row(self):
+        t = table([[(70, 'Ladder'), (160, 'Climbing')],
+                   [(70, 'Long'), (160, 'Rope Work')],
+                   [(79, 'Rope-Ladder')],                 # the name carried on, set in; its cells above
+                   [(70, 'Wall'), (160, 'Climbing')]],
+                  [(70, 'Climb'), (160, 'Skill')])
+        out, report = self.read(t)
+        self.assertEqual(report['errors'], [])
+        self.assertEqual(out[0]['block']['rows'], [['Ladder', 'Climbing'], ['Long Rope-Ladder', 'Rope Work'],
+                                                   ['Wall', 'Climbing']])
+
+    def test_group_headings_set_larger_with_space_above_them_stay_in_the_table(self):
+        lines = [line(200.0, [(70, 'Level'), (140, 'Bonus')], True)]
+        y = 200.0
+        for group, rows in (('Even', ['1', '2']), ('Steep', ['1', '2', '10'])):
+            y += 22.0
+            g = line(y, [(60, group)])
+            g['heading'], g['size'] = 5, 11.0
+            lines.append(g)
+            for k, r in enumerate(rows):
+                y += 13.1 if r == '10' else 12.0 if k == 0 else 11.0     # a row set a little further down
+                lines.append(line(y, [(74 if len(r) == 1 else 70, r), (140, '+' + r)]))
+        out, report = self.read(lines)
+        self.assertEqual(report['errors'], [])
+        block = out[0]['block']
+        self.assertEqual(block['rows'], [['1', '+1'], ['2', '+2'], ['1', '+1'], ['2', '+2'], ['10', '+10']])
+        self.assertEqual(block['groups'], [{'before': 0, 'text': 'Even'}, {'before': 2, 'text': 'Steep'}])
+
+    def test_a_names_first_line_a_little_wider_than_its_second_is_no_banner(self):
+        # ("Smokes" overhangs "Bonus" a little, and happens to sit centred on columns 2 to 4)
+        lines = [line(200.0, [(74, 'Wick'), (117, 'Flame'), (172.6, 'Smokes'), (251, 'Burning')], True),
+                 line(211.0, [(76, 'Size'), (114, 'Height'), (175, 'Bonus'), (259, 'Time')], True),
+                 line(222.0, [(84, '1'), (122, '+1'), (183, '+1'), (260, '-10%')]),
+                 line(233.0, [(84, '2'), (122, '+2'), (183, '+2'), (260, '-20%')])]
+        out, report = self.read(lines)
+        self.assertEqual(report['errors'], [])
+        self.assertEqual(out[0]['block']['columns'], ['Wick Size', 'Flame Height', 'Smokes Bonus', 'Burning Time'])
+        self.assertNotIn('banners', out[0]['block'])
+
+
+class HeaderAndFootTest(unittest.TestCase):
+    """Headers that leave a column unnamed or name it from afar, and what is set under the rows."""
+
+    def read(self, lines, empty=()):
+        report = {'errors': [], 'questions': []}
+        return entry_text.with_text_tables(lines, report, 'spells/lamp-walk', empty), report
+
+    def test_a_name_set_flush_right_over_a_flush_right_column_names_it(self):
+        out, report = self.read([line(200.0, [(60, 'Load'), right(200, 'Energy Cost')], True),
+                                 line(211.0, [(60, 'a small lamp'), right(200, '1')]),
+                                 line(222.0, [(60, 'every further hundred'), right(200, '+4')])])
+        self.assertEqual(report['errors'], [])
+        self.assertEqual(out[0]['block']['columns'], ['Load', 'Energy Cost'])
+
+    def test_one_header_word_for_each_column_set_close_together_names_them_in_order(self):
+        out, report = self.read([line(200.0, [(60, 'Wicks'), (95, 'Cost')], True),
+                                 line(211.0, [(66, '1 wick'), right(200, '500')]),
+                                 line(222.0, [(66, '2 wicks'), right(200, '1,000')])])
+        self.assertEqual(report['errors'], [])
+        self.assertEqual(out[0]['block']['columns'], ['Wicks', 'Cost'])
+        self.assertIn('read in order', report['tables'][0]['header_read'][0])
+
+    def test_a_first_column_with_no_name_over_it_is_read_as_printed(self):
+        out, report = self.read([line(200.0, [(140, 'Cost'), (180, 'Penalty')], True),
+                                 line(211.0, [(60, 'Within a minute'), (145, '4'), (185, '0')]),
+                                 line(222.0, [(60, 'Within an hour'), (145, '6'), (184, '-1')])])
+        self.assertEqual(report['errors'], [])
+        self.assertEqual(out[0]['block']['columns'], ['', 'Cost', 'Penalty'])
+        self.assertEqual(report['tables'][0]['header_read'], ['its first column has no name over it, as printed'])
+
+    def test_a_name_over_two_lines_its_second_set_in_takes_the_cells_on_it(self):
+        out, report = self.read([line(200.0, [(60, 'Reach'), (150, 'Cost')], True),
+                                 line(211.0, [(60, '10 yards'), (150, '3')]),
+                                 line(222.0, [(60, '11 yards to')]),
+                                 line(233.0, [(66, '1 mile'), (150, '4')])])
+        self.assertEqual(report['errors'], [])
+        self.assertEqual(out[0]['block']['rows'], [['10 yards', '3'], ['11 yards to 1 mile', '4']])
+
+    def test_a_sentence_under_the_rows_ends_the_table_and_stays_text(self):
+        lines = [line(200.0, [(60, 'Weight'), right(200, 'Multiplier')], True),
+                 line(211.0, [(60, 'under 10 pounds'), right(200, '×1')]),
+                 line(222.0, [(60, '10-49 pounds'), right(200, '×2')]),
+                 line(233.0, [(60, 'One more multiple for')]),
+                 line(244.0, [(66, 'each 100 pounds after.')])]
+        out, report = self.read(lines)
+        self.assertEqual(report['errors'], [])
+        self.assertEqual(out[0]['block']['rows'], [['under 10 pounds', '×1'], ['10-49 pounds', '×2']])
+        self.assertEqual([l['text'] for l in out[1:]], ['One more multiple for', 'each 100 pounds after.'])
+        self.assertEqual(report['notes_under_tables'][0]['text'], 'One more multiple for each 100 pounds after.')
+
+    def test_a_header_over_a_list_keyed_by_a_roll_leaves_it_to_the_keyed_list_reader(self):
+        lines = [line(200.0, [(60, 'Failure'), (100, 'Effect')], True),
+                 line(211.0, [(60, '3 – The lamp goes out.')]),
+                 line(222.0, [(60, '4 – The lamp smokes.')]),
+                 line(233.0, [(60, '5 – The wick burns down.')])]
+        out, report = self.read(lines)
+        self.assertEqual((report['errors'], len(out)), ([], 4))
+        self.assertEqual(report['not_tables'][0]['why'], 'the lines under it are a list keyed by a roll')
+
+    def test_cells_the_plan_says_are_printed_blank_pass(self):
+        lines = [line(200.0, [(60, 'Degree'), (120, 'Wind'), (180, 'Notes')], True),
+                 line(211.0, [(60, '0'), (120, 'Calm'), (180, 'Smoke rises')]),
+                 line(222.0, [(60, '1'), (120, 'Gale')])]
+        out, report = self.read(lines)
+        self.assertIn('row 2 has nothing in column 3', report['errors'][0])
+        out, report = self.read(lines, [(2, 3)])
+        self.assertEqual(report['errors'], [])
+        self.assertEqual(out[0]['block']['rows'][1], ['1', 'Gale', ''])
+
 
 if __name__ == '__main__':
     unittest.main()

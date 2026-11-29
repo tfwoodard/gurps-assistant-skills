@@ -661,7 +661,7 @@ def block_fields(seg, labels, report, name):
 
 # --- tables set in the text, without rules ---------------------------------------------------
 
-ROW_LEADING = 1.35       # x the type size: lines further apart than this are not rows of one table
+ROW_LEADING = 1.4       # x the type size: lines further apart than this are not rows of one table
 COLUMN_GAP = 0.5         # x the type size: the least width of the blank between two columns (a word space is about a quarter)
 ALIGN_TOLERANCE = 2.5    # points: how far a column's cells may stray from its common edge or centre
 PHRASE_GAP = 0.8         # x the type size: words of a header further apart than this are different phrases
@@ -759,11 +759,12 @@ def read_text_table(header, rows, empty=(), fold=None):
     return columns, cells, banners, failures
 
 
-def read_grouped_table(header, rows, empty=(), fold=None):
+def read_grouped_table(header, rows, empty=(), fold=None, notes=None):
     """read_text_table, for rows that may hold group headings: a heading line among them (a
     larger or bolder line, "Lamps" over the rows of lamps) is no row but starts a group. Returns
     its (columns, rows of cells, banners, failures, groups), each group {"before": the index of
-    the first row under it, "text": its words}."""
+    the first row under it, "text": its words}. `notes`, a list, is given how the header was read
+    where the page left a column unnamed."""
     headers = header if isinstance(header, list) else [header]
     size = headers[0]['size']
     shown = ' / '.join(h['text'] for h in headers)
@@ -877,6 +878,13 @@ def read_grouped_table(header, rows, empty=(), fold=None):
                         all(abs((p[0][1] + p[-1][2]) / 2 - mids[c]) <= size for c, p in parts):
                     spans += [(p, p[0][1], p[-1][2], [c]) for c, p in parts]
                     continue
+            # ...and so is a name set flush right over a column set flush right ("Energy Cost" over
+            # figures that end where it ends), though it reaches back over the column before it.
+            last = over[-1] if over else None
+            if len(over) >= 2 and abs(x1 - extent[last][1]) <= ALIGN_TOLERANCE and \
+                    all(abs(r[last][-1][2] - extent[last][1]) <= ALIGN_TOLERANCE for r in grid if r[last]):
+                spans.append((ph, x0, x1, [last]))
+                continue
             spans.append((ph, x0, x1, over))
         own = set()                    # columns with a phrase of their own on this line
         for ph, x0, x1, over in spans:
@@ -921,9 +929,13 @@ def read_grouped_table(header, rows, empty=(), fold=None):
     # those names: a name over its own column can happen to sit centred on a run's cells.
     # And it reaches past its own column's names below on both sides, as a name's first line
     # ("Oil per" over "Night" / "Burned") does not.
+    # It is far wider than they are, too: a name's first line a little longer than its second
+    # ("Reaction" over "Bonus") can happen to sit centred on a run.
     for li, name, mid, c in single:
         below = [n for n in names[c] if n[0] > li]
         if not below or not (name[2] < min(n[2] for n in below) - 1 and name[3] > max(n[3] for n in below) + 1):
+            continue
+        if name[3] - name[2] < 1.5 * (max(n[3] for n in below) - min(n[2] for n in below)):
             continue
         runs = [(b - a, a, b) for a in range(c + 1) for b in range(c, ncols)
                 if b > a and all(any(n[0] > li for n in names[k]) for k in range(a, b + 1)) and
@@ -937,9 +949,21 @@ def read_grouped_table(header, rows, empty=(), fold=None):
         while b['to'] + 1 < ncols and not columns[b['to'] + 1] and \
                 not any(o is not b and o['from'] <= b['to'] + 1 <= o['to'] for o in banners):
             b['to'] += 1
-    for c in range(ncols):
-        if not columns[c] and not any(b['from'] <= c <= b['to'] for b in banners):
-            failures.append(f'its header has no words over column {c + 1}: {shown!r}')
+    unnamed = [c for c in range(ncols) if not columns[c] and not any(b['from'] <= c <= b['to'] for b in banners)]
+    if unnamed and len(headers) == 1 and not banners and notes is not None:
+        words = headers[0]['words']
+        if len(words) == ncols:
+            # one word for each column, set closer together than the columns are ("Speed Cost"
+            # over a column of points and one of figures far to the right): each names one, in order
+            columns, unnamed = [w[0] for w in words], []
+            notes.append('its header gives one word for each column, set closer together than the columns: '
+                         'read in order')
+        elif unnamed == [0] and all(columns[1:]):
+            # the page names every column but the first (a column of labels: "Within 1 minute")
+            unnamed = []
+            notes.append('its first column has no name over it, as printed')
+    for c in unnamed:
+        failures.append(f'its header has no words over column {c + 1}: {shown!r}')
     if not any(columns):
         failures.append(f'its header names no column of its own: {shown!r}')
     banners = [{'text': b['text'], 'columns': [b['from'] + 1, b['to'] + 1]} for b in banners]
@@ -954,7 +978,9 @@ def read_grouped_table(header, rows, empty=(), fold=None):
     # bracket starts it, or the first breaks off at a hyphen or comma); else a cell is missing.
     # A name may run over more lines than two, each reading on from the one before.
     def reads_on(first, second):
-        return bool(re.match(r'[a-z(\[]', second[0][0])) or first[-1][0].endswith(('-', ','))
+        # (or the second is set in under the first: "501 yards to" / "  1.99 miles")
+        return bool(re.match(r'[a-z(\[]', second[0][0])) or first[-1][0].endswith(('-', ',')) or \
+            second[0][1] - first[0][1] >= 0.5 * size
 
     def name_only(r):
         return bool(r[0]) and not any(r[1:])
@@ -979,7 +1005,10 @@ def read_grouped_table(header, rows, empty=(), fold=None):
     first_lines, merged, starts = [], [], []
     for r, l, s in zip(grid, rows, s2):
         # (a group's heading parts the rows: a line under it starts a row of its own)
-        if merged and not r[0] and any(r[1:]) and not any(starts[-1] < n <= s for n, _ in group_lines):
+        # A line with nothing but its first column, set in from that column's edge under a row,
+        # carries on the row's name, its cells on the row's first line ("Superior" / "  Balance").
+        if merged and (not r[0] and any(r[1:]) or name_only(r) and r[0][0][1] - left >= 0.5 * size) and \
+                not any(starts[-1] < n <= s for n, _ in group_lines):
             for c in range(ncols):
                 merged[-1][0][c] = merged[-1][0][c] + r[c]
             merged[-1][1].append(l)
@@ -1055,12 +1084,15 @@ def table_block(headers, rows, report, where, title='', fold=None, empty=()):
     """Read one text table and note it in the report's `tables`. Returns its block, or None when
     a check failed (the failure is in the report's `errors`, and nothing is written on a guess).
     `empty` lists the cells the page prints blank (read_text_table)."""
-    columns, cells, banners, failures, groups = read_grouped_table(headers, rows, empty, fold)
+    header_notes = []
+    columns, cells, banners, failures, groups = read_grouped_table(headers, rows, empty, fold, header_notes)
     shown = ' / '.join(h['text'] for h in headers)
     note = {'entry': where, 'page': headers[0]['page'], 'header': shown, 'columns': columns, 'rows': cells,
             'failures': failures}
     if groups:
         note['groups'] = groups
+    if header_notes:
+        note['header_read'] = header_notes
     if empty:
         note['blank_as_printed'] = [list(c) for c in sorted(empty)]
     if banners:
@@ -1100,18 +1132,28 @@ def table_block(headers, rows, report, where, title='', fold=None, empty=()):
     return block
 
 
-def with_text_tables(lines, report, where):
+def with_text_tables(lines, report, where, empty=()):
     """Lines -> the same lines with each text table as one line carrying a table block.
 
     A table is one or more header lines (is_table_header), one under another, with two or more
     lines under them at the text's leading, in their column, up to a wider gap. Each is read by
     read_text_table and listed in the report's `tables` with its header, its rows and what did
     not check out. One that fails a check is left as the lines it was and goes in the report's
-    `errors`."""
+    `errors`. `empty` lists the cells, [row, column], that the page prints blank in the entry's
+    table."""
     def follows(nxt, prev, first):
         return (not nxt.get('heading') and not nxt.get('block') and nxt['page'] == first['page'] and
                 nxt['column'] == first['column'] and nxt.get('box') == first.get('box') and
                 0 < nxt['baseline'] - prev['baseline'] <= ROW_LEADING * first['size'])
+
+    def group_heading(lines, j, prev, first):
+        # (set off by a line's space above it, at most)
+        h = lines[j]
+        if not h.get('heading') or h['size'] > 1.3 * first['size'] or j + 1 >= len(lines) or h.get('block'):
+            return False
+        return (h['page'] == first['page'] and h['column'] == first['column'] and h.get('box') == first.get('box') and
+                0 < h['baseline'] - prev['baseline'] <= 2.5 * h['size'] and
+                follows(lines[j + 1], h, first) and not is_table_header(lines[j + 1]))
 
     out, i = [], 0
     while i < len(lines):
@@ -1127,13 +1169,23 @@ def with_text_tables(lines, report, where):
             j += 1
         rows, prev = [], headers[-1]
         # A line starting with a note's mark ("* Only by day.") is the table's note, set under
-        # its rows: it and what follows stay text.
-        while j < len(lines) and not is_table_header(lines[j]) and follows(lines[j], prev, l) and \
+        # its rows: it and what follows stay text. A heading set a little larger than the rows,
+        # with a row under it, is a group heading among them ("Lamps" over the rows of lamps).
+        while j < len(lines) and not is_table_header(lines[j]) and \
+                (follows(lines[j], prev, l) or group_heading(lines, j, prev, l)) and \
                 not (lines[j].get('words') and TABLE_NOTE.match(lines[j]['words'][0][0])):
             rows.append(lines[j])
             prev = lines[j]
             j += 1
         if len(rows) < 2:
+            out += headers + rows
+            i = j
+            continue
+        if sum(1 for r in rows if KEY.match(plain(r['text']))) >= 3 and KEY.match(plain(rows[0]['text'])):
+            # a header over results keyed by a roll ("3 – The lamp goes out."): a keyed list
+            # (with_keyed_lists), under a bold-italic line naming what it lists
+            report.setdefault('not_tables', []).append({'entry': where, 'page': l['page'], 'text': l['text'],
+                                                        'why': 'the lines under it are a list keyed by a roll'})
             out += headers + rows
             i = j
             continue
@@ -1145,7 +1197,26 @@ def with_text_tables(lines, report, where):
             out += headers + rows
             i = j
             continue
-        block = table_block(headers, rows, report, where)
+        # A sentence set under the rows with no mark before it ("One more for each 100 pounds
+        # thereafter."): lines at the table's foot spaced as prose (no gap wider than a word space
+        # or so), opening with a capital and ending with a full stop. The rows above them must read
+        # as a table without them, and do not without them dropped.
+        def prose(r):
+            ws = r.get('words') or []
+            return all(b[1] - a[2] <= 1.5 * r['size'] for a, b in zip(ws, ws[1:]))
+        if read_grouped_table(headers, rows, empty)[3]:
+            for k in range(len(rows) - 1, max(len(rows) - 4, 1), -1):
+                tail_text = plain(' '.join(r['text'] for r in rows[k:])).strip()
+                if not (tail_text.endswith('.') and tail_text[:1].isupper() and all(prose(r) for r in rows[k:])):
+                    continue
+                _, cells_k, _, failures_k, _ = read_grouped_table(headers, rows[:k], empty)
+                if not failures_k and cells_k:
+                    report.setdefault('notes_under_tables', []).append({'entry': where, 'page': l['page'],
+                                                                        'text': tail_text})
+                    j -= len(rows) - k
+                    rows = rows[:k]
+                    break
+        block = table_block(headers, rows, report, where, empty=empty)
         if block is None:
             out += headers + rows
         else:
