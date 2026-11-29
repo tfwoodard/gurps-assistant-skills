@@ -40,7 +40,11 @@ hyphen for want of evidence (the report's `hyphens_kept` gives each such case an
 `hyphenated_words` lists the ones it joined that keep their hyphen ("second-hand").
 `intro` names the entry for text printed before the chapter's first heading; its `standfirst` says
 how many of the chapter's first lines are an opening set large, which reads as a heading but is
-the intro's first paragraph. `rename` gives a
+the intro's first paragraph; its `traits`, a list's spec, makes that opening a section of the
+intro's name whose traits follow straight on (a chapter for each college of spells, its title in a
+frame). A box's `in_text` reads its lines with the page's (a spell on a panel of its own among its
+college's). `blank_cells` gives, by entry, the [row, column] cells its table prints blank.
+`rename` gives a
 trait another name than the one printed, where two different things in one category share one
 (layout §4); the printed name stays in the entry's `fields.printed_name`. Where the book prints one
 trait twice in a chapter, the second gets a `slug` and a `relation` there instead of a new name:
@@ -150,8 +154,11 @@ PRINTED_FIELDS = ('cost', 'types', 'see', 'attribute', 'difficulty', 'printed_na
 SKILL_LINE = re.compile(r'^(?P<attribute>(?:ST|DX|IQ|HT|Will|Per)(?: or (?:ST|DX|IQ|HT|Will|Per))*)/(?P<difficulty>[A-Z][A-Za-z ]+)$')
 TECHNIQUE_LINE = re.compile(r'^(?P<difficulty>Average|Hard)$')
 SPELL_CLASS = r'(?:Regular|Area|Information|Special|Missile|Melee|Blocking|Enchantment|Charm)'
-# a spell's line: its classes, then what resists it, as printed ("Regular; Resisted by HT")
-SPELL_LINE = re.compile(r'^(?P<spell_class>' + SPELL_CLASS + r'(?:; ' + SPELL_CLASS + r')*)(?:; (?P<resisted>Resist.*))?$')
+# a spell's line: its classes, then what resists it, as printed ("Regular; Resisted by HT"); a
+# class may be either of two ("Regular or Blocking"), and the resistance a kind of its own
+# ("Special Resistance", "Automatic Resistance")
+SPELL_LINE = re.compile(r'^(?P<spell_class>' + SPELL_CLASS + r'(?:(?: or |, |; )' + SPELL_CLASS + r')*)'
+                        r'(?:; (?P<resisted>(?:Resist|(?:Special|Automatic) Resistance).*))?$')
 SEE = re.compile(r'^see\b', re.I)
 # a cost line set in the size of the name over it (a group's traits): "5 points/level", "10 or 15 points"
 COST_LIKE = re.compile(r'^[-+−–]?\d[\d,.]*(?:\s*(?:or|to)\s*[-+−–]?\d[\d,.]*)?\s+points?\b|^Variable$', re.I)
@@ -181,10 +188,14 @@ def ends_open(l):
     return bool(words) and words[-1] in SMALL_WORDS
 
 
+POINTER = re.compile(r'^(?:see|as listed under)\b', re.I)
+
+
 def see_only(lines):
-    """A trait's text that is a pointer and nothing else: one short "See ..." paragraph."""
+    """A trait's text that is a pointer and nothing else: one short "See ..." paragraph, or "As
+    listed under ..." (a spell of two colleges, written up under the other)."""
     return bool(lines) and len(lines) <= 3 and not any(l.get('heading') for l in lines) and \
-        bool(SEE.match(' '.join(l['text'].strip() for l in lines)))
+        bool(POINTER.match(' '.join(l['text'].strip() for l in lines)))
 
 
 def group_headings(lines, is_heading):
@@ -256,6 +267,16 @@ def convert_chapter(layout, plan, taken=None, words=None, dictionary=None, skill
             report['errors'].append(f'plan leave_out_areas: no line on p{spec["page"]} from {spec["top"]}')
         report['left_out'] += [{'page': l['page'], 'text': l['text'], 'why': spec['why']} for l in hit]
         lines = [l for l in lines if not inside(l)]
+    # a panel the plan reads with the page's text (a trait printed on a panel of its own, in among
+    # the list it belongs to): its lines lose their box, and are read where they stand
+    for bid in sorted(b for b, bp in box_plans.items() if bp.get('in_text')):
+        moved = [l for l in lines if l.get('box') == bid]
+        if not moved:
+            report['errors'].append(f'plan boxes: {bid} has no lines to read with the text')
+        for l in moved:
+            l.pop('box')
+            l.pop('table', None)
+        report.setdefault('boxes_in_text', []).append({'box': bid, 'lines': len(moved)})
     standfirst = plan.get('intro', {}).get('standfirst', 0)
     if standfirst:
         # an opening set large, over the chapter's text: the intro's first paragraph, no heading
@@ -307,7 +328,8 @@ def convert_chapter(layout, plan, taken=None, words=None, dictionary=None, skill
         if where in plan.get('hanging_lists', []):
             hanging_items(content_lines)
             used_hanging.add(where)
-        content_lines = with_text_tables(content_lines, report, where)
+        content_lines = with_text_tables(content_lines, report, where,
+                                         [tuple(c) for c in plan.get('blank_cells', {}).get(where, [])])
         content_lines = with_keyed_lists(content_lines, report, where, vocab)
         blocks = blocks_from_lines(content_lines, report, where, vocab)
         for k, b in enumerate(blocks):
@@ -373,6 +395,17 @@ def convert_chapter(layout, plan, taken=None, words=None, dictionary=None, skill
     # --- sections of the page text -----------------------------------------------------------
     runs = group_headings(body, lambda l: bool(l.get('heading')))
     section_at = [i for i, (k, run) in enumerate(runs) if k == 'heading' and run[0]['size'] > name_size + 0.3]
+    if plan.get('intro', {}).get('traits') and runs and (not section_at or section_at[0] != 0):
+        # The chapter's opening, its title set apart in a frame, runs straight on into a list of
+        # traits (a book's chapter for each college of spells): the opening is a section of the
+        # intro's name, and its traits are the list the intro gives.
+        first = runs[0][1][0]
+        name = plan['intro']['name']
+        runs.insert(0, ('heading', [dict(first, text=name, heading=1, size=1e3, words=[], intro_head=True,
+                                         spans=[{'text': name, 'size': 1e3, 'bold': True, 'italic': False}])]))
+        trait_sections[(first['page'], name.lower())] = {'heading': name, 'page': first['page'],
+                                                         'traits': plan['intro']['traits']}
+        section_at = [0] + [i + 1 for i in section_at]
     if not section_at or section_at[0] != 0:
         stray = [l for k, run in runs[:section_at[0] if section_at else len(runs)] for l in run]
         if stray and plan.get('intro'):

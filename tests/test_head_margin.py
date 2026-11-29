@@ -75,5 +75,53 @@ class HeadMarginTest(unittest.TestCase):
         self.assertEqual([l['furniture'] for l in head], [True])
 
 
+@unittest.skipUnless(HAVE_LIBS, 'reportlab is needed to draw the fixture PDF')
+class FootMarginAndPanelTest(unittest.TestCase):
+    def read(self, draw, *args):
+        with tempfile.TemporaryDirectory() as d:
+            pdf = os.path.join(d, 'page.pdf')
+            c = canvas.Canvas(pdf, pagesize=letter)
+            draw(c, letter[1])
+            c.showPage()
+            c.save()
+            out = os.path.join(d, 'layout.json')
+            r = subprocess.run([sys.executable, os.path.join(SCRIPTS, 'pdf_layout.py'), pdf, '--pages', '1',
+                                '--out', out] + list(args), capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            with open(out, encoding='utf-8') as f:
+                return json.load(f)
+
+    def test_a_line_in_the_foot_margin_back_at_the_edge_under_a_set_in_first_line_is_text(self):
+        def draw(c, h):
+            c.setFont('Helvetica', 9.5)
+            for x in (55, 315):
+                y = h - 80
+                while y > 52:
+                    c.drawString(x, y, 'the keeper trims the wick and the lamp')
+                    y -= 11
+                c.drawString(x + 12, y, 'A new paragraph starts set in')      # its first line, set in
+                c.drawString(x, y - 11, 'and its second line dips into the foot.')
+            c.drawString(280, 20, '7')
+        lines = self.read(draw)['lines']
+        foot = [l for l in lines if l['text'].startswith('and its second line')]
+        self.assertEqual([l['furniture'] for l in foot], [False, False])
+
+    def test_a_panel_named_one_column_is_read_whole_across_its_blanks(self):
+        def draw(c, h):
+            c.setFont('Helvetica', 9.5)
+            for x in (55, 315):
+                for k in range(40):
+                    c.drawString(x, h - 60 - 11 * k, 'the keeper trims the wick and the lamp')
+            c.rect(60, h - 700, 480, 200, stroke=1, fill=0)
+            for k in range(8):
+                c.drawString(80, h - 520 - 11 * k, f'Gale {k}')
+                c.drawString(350, h - 520 - 11 * k, f'Some spray {k}')
+        def rows(doc):
+            return sorted({l['text'] for l in doc['lines'] if l.get('box') and 'Gale' in l['text']})
+        self.assertEqual(rows(self.read(draw, '--boxes')), [f'Gale {k}' for k in range(8)])
+        doc = self.read(draw, '--boxes', '--one-column-boxes', '1.1')
+        self.assertEqual(rows(doc), [f'Gale {k} Some spray {k}' for k in range(8)])
+
+
 if __name__ == '__main__':
     unittest.main()

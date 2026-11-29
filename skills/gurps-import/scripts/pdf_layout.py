@@ -100,6 +100,7 @@ CASE_FIXED = collections.Counter()
 NOT_BOXES = set()                        # ids of frames that are no panels (--not-boxes)
 SET_GUTTERS = {}                         # printed page -> its gutters, as the plan gives them (--set-gutters)
 BAND_PAGES = set()                       # printed pages read in bands between panels across the page (--band-pages)
+ONE_COLUMN_BOXES = set()                 # ids of panels read as one column, whatever their blanks (--one-column-boxes)
 REPLACE_CHARS = {}                       # characters a book's fonts give wrongly -> what the page prints (--replace-chars)
 CHARS_REPLACED = collections.Counter()
 # A glyph whose font gives no character for it comes through as "(cid:129)". It is almost always
@@ -1304,8 +1305,8 @@ def page_lines(page, page_no, icon_fonts=(), marks=None, shapes=None, regions=No
         # page's worth of text in a frame); a table's columns inside it are not text columns.
         # ...and a table on a tinted panel has no text columns at all: each row is one line.
         wide = box[2] - box[0] >= WIDE_BOX * page.width
-        inner = () if box in panels else find_gutters(bw, box[2] - box[0], box[0], three=wide)
-        if not inner and box not in panels:
+        inner = () if box in panels or bid in ONE_COLUMN_BOXES else find_gutters(bw, box[2] - box[0], box[0], three=wide)
+        if not inner and box not in panels and bid not in ONE_COLUMN_BOXES:
             # A box's columns can sit under a lead-in set across it, as a page's can: columns of
             # three lines or more on each side, not a short last line beside a blank.
             g = gutters_under_a_standfirst(bw, box[2] - box[0], box[0], three=wide)
@@ -1367,11 +1368,12 @@ def keep_run_in(lines, page_no, height):
 def keep_run_on(lines, page_no, height):
     """A column's last line that dips into the foot margin is still body text, not a running
     foot: it sits one line below the line before it, at the same size, from the same left edge (or
-    indented under it, as a bullet's second line is)."""
+    indented under it, as a bullet's second line is, or back at the margin under a paragraph's
+    first line, set in)."""
     for prev, l in zip(lines, lines[1:]):
         if (l['furniture'] and not prev['furniture'] and l['text'].strip() != str(page_no) and
                 l['top'] > height / 2 and l['column'] == prev['column'] and l['size'] == prev['size'] and
-                -2 <= l['x0'] - prev['x0'] <= 2 * l['size'] and
+                -1.5 * l['size'] <= l['x0'] - prev['x0'] <= 2 * l['size'] and
                 0 < l['baseline'] - prev['baseline'] <= 1.5 * l['size']):
             l['furniture'] = False
 
@@ -1429,8 +1431,10 @@ def set_gutters(specs):
 
 def read(pdf_path, first, last, offset, icon_fonts=(), boxes=False, icon_text=None, margin_lines=(),
          aside_fonts=(), icons_alone=False, replace_chars=None, not_boxes=(), usual_gutters=None, set_gutters=None,
-         band_pages=(), sheet_pages=()):
+         band_pages=(), sheet_pages=(), one_column_boxes=()):
     CASE_FIXED.clear()
+    ONE_COLUMN_BOXES.clear()
+    ONE_COLUMN_BOXES.update(one_column_boxes)
     BAND_PAGES.clear()
     BAND_PAGES.update(band_pages)
     NOT_BOXES.clear()
@@ -1558,6 +1562,9 @@ def main(argv=None):
     ap.add_argument('--band-pages', nargs='*', default=[], metavar='PAGES',
                     help='printed pages, or ranges, whose text a panel or picture across the page parts in two: '
                          'the columns above it are read before those under it')
+    ap.add_argument('--one-column-boxes', nargs='*', default=[], metavar='PAGE.N',
+                    help='panels, by the id a first reading gave them, read as one column: a table set across a '
+                         'panel whose blanks were taken for a gutter')
     ap.add_argument('--sheet-pages', nargs='*', default=[], metavar='PAGES',
                     help='printed pages, or ranges, that are filled-in forms (character sheets): their words go '
                          'to `sheets`, with position and font, and none to `lines`')
@@ -1587,7 +1594,7 @@ def main(argv=None):
                 for k, x in (u.split('=', 1) for u in a.usual_gutters)},
                set_gutters(a.set_gutters),
                {p for r in a.band_pages for p in range(parse_pages(r)[0], parse_pages(r)[1] + 1)},
-               {p for r in a.sheet_pages for p in range(parse_pages(r)[0], parse_pages(r)[1] + 1)})
+               {p for r in a.sheet_pages for p in range(parse_pages(r)[0], parse_pages(r)[1] + 1)}, a.one_column_boxes)
     if doc['pages_without_text']:
         print('no text layer on printed pages ' + ', '.join(map(str, doc['pages_without_text'])) +
               ': look at the page images, and ask before running OCR', file=sys.stderr)

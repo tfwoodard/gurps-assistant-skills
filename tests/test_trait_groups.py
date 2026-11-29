@@ -121,5 +121,88 @@ class TraitGroupsTest(unittest.TestCase):
         self.assertTrue(any('leave_out_areas: no line on p11' in e for e in report['errors']))
 
 
+class IntroTraitsTest(unittest.TestCase):
+    def test_an_opening_that_runs_on_into_traits_is_a_section_and_its_traits_the_list(self):
+        p = Page()
+        p.para('Mud spells shape the marsh', 'floor.')                   # the opening, its title in a frame
+        p.name('Firm Mud')
+        p.cost('Regular')
+        p.para('Makes mud hold a step.')
+        p.line('MUD SPIRITS', size=20.0, heading=2, bold=True)
+        p.para('Spirits of the mud answer.')
+        plan = {'source': 'ML', 'chapter': 'ch7', 'name_size': 14.0, 'cost_size': 11.0, 'icons': [],
+                'intro': {'name': 'Mud Spells', 'traits': {'category': 'spells', 'kind': 'spell', 'line': 'spell',
+                                                          'fields': {'college': 'Mud'}}}}
+        entries, report = convert_traits.convert_chapter({'lines': p.lines, 'regions': []}, plan)
+        self.assertEqual(report['errors'], [])
+        by = {f'{c}/{e["slug"]}': e for c, e in entries}
+        self.assertEqual(sorted(by), ['rules/mud-spells', 'rules/mud-spirits', 'spells/firm-mud'])
+        self.assertEqual(by['rules/mud-spells']['content'][0]['text'], 'Mud spells shape the marsh floor.')
+        self.assertEqual((by['spells/firm-mud']['section'], by['spells/firm-mud']['fields']['college'],
+                          by['spells/firm-mud']['fields']['class']), ('Mud Spells', 'Mud', 'Regular'))
+        # without `traits`, the opening and the spell in it are one rules entry, as before
+        plan['intro'].pop('traits')
+        entries, report = convert_traits.convert_chapter({'lines': p.lines, 'regions': []}, plan)
+        self.assertEqual(sorted(f'{c}/{e["slug"]}' for c, e in entries), ['rules/mud-spells', 'rules/mud-spirits'])
+
+
+class SpellListTest(unittest.TestCase):
+    def test_spell_lines_pointers_a_spell_on_a_panel_and_blank_cells(self):
+        p = Page()
+        p.line('MUD SPELLS', size=20.0, heading=2, bold=True)
+        p.para('Spells of the marsh floor.')
+        p.name('Firm Mud')
+        p.cost('Regular or Blocking')                       # either of two classes
+        p.para('Makes mud hold a step.')
+        p.name('Sink')
+        p.cost('Regular; Special Resistance')               # a resistance of its own kind
+        p.para('The subject sinks to the knee.')
+        p.line('Depth Turns', size=9.5, bold=True, italic=True,
+               spans=[{'text': 'Depth Turns', 'size': 9.5, 'bold': True, 'italic': True}])
+        p.line('Knee           1')
+        p.line('Waist          3', indent=0.0)
+        p.line('Neck', indent=0.0)
+        p.name('Mud Sight')                                 # written up in another college
+        p.para('As listed under Earth Spells, p. 50.')
+        p.at(box='10.1', y=500.0)                            # a spell on a panel of its own
+        p.name('Bog Light')
+        p.cost('Regular; Automatic Resistance')
+        p.para('A light that leads astray.')
+        doc = {'lines': p.lines, 'regions': [{'id': '10.1', 'kind': 'table', 'page': 10, 'bbox': [50, 480, 400, 560]}]}
+        for l in doc['lines']:
+            if l['text'] in ('Knee           1', 'Waist          3', 'Neck'):
+                l['words'] = [[w, 66 + 100 * k, 66 + 100 * k + 20] for k, w in enumerate(l['text'].split())]
+                l['x0'], l['x1'] = 66, l['words'][-1][2]
+            if l['text'] == 'Depth Turns':
+                l['words'] = [['Depth', 66, 86], ['Turns', 166, 186]]
+                l['x0'], l['x1'] = 66, 186
+        traits = {'category': 'spells', 'kind': 'spell', 'line': 'spell', 'pointers': True}
+        plan = {'source': 'ML', 'chapter': 'ch7', 'name_size': 14.0, 'cost_size': 11.0, 'icons': [],
+                'sections': [{'heading': 'Mud Spells', 'page': 10, 'traits': traits}],
+                'boxes': {'10.1': {'in_text': True}}, 'blank_cells': {'spells/sink': [[3, 2]]}}
+        entries, report = convert_traits.convert_chapter(json.loads(json.dumps(doc)), plan)
+        self.assertEqual(report['errors'], [])
+        by = {f'{c}/{e["slug"]}': e for c, e in entries}
+        self.assertEqual(by['spells/firm-mud']['fields']['class'], 'Regular or Blocking')
+        self.assertEqual((by['spells/sink']['fields']['class'], by['spells/sink']['fields']['resisted']),
+                         ('Regular', 'Special Resistance'))
+        self.assertEqual(by['spells/bog-light']['fields']['resisted'], 'Automatic Resistance')
+        self.assertEqual(by['spells/mud-sight']['fields']['see'], 'As listed under Earth Spells, p. 50.')
+        self.assertEqual(report['boxes_in_text'], [{'box': '10.1', 'lines': 3}])
+        table = next(b for b in by['spells/sink']['content'] if b['type'] == 'table')
+        self.assertEqual(table['rows'], [['Knee', '1'], ['Waist', '3'], ['Neck', '']])
+        plan.pop('blank_cells')
+        _, report = convert_traits.convert_chapter(json.loads(json.dumps(doc)), plan)
+        self.assertTrue(any('row 3 has nothing in column 2' in e for e in report['errors']))
+
+
+class SpellLineTest(unittest.TestCase):
+    def test_classes_by_comma_or_or_and_a_resistance_with_more_after_it(self):
+        m = convert_traits.SPELL_LINE.match('Regular, Area; Special Resistance; Resists Lamp spells')
+        self.assertEqual((m.group('spell_class'), m.group('resisted')),
+                         ('Regular, Area', 'Special Resistance; Resists Lamp spells'))
+        self.assertIsNone(convert_traits.SPELL_LINE.match('Regular; Lamp-lit only'))
+
+
 if __name__ == '__main__':
     unittest.main()
