@@ -3,6 +3,7 @@
 Pure functions, no I/O. Each takes the converter's `report` where it has something
 to say, so nothing is decided silently.
 """
+import collections
 import re
 import unicodedata
 
@@ -275,7 +276,7 @@ SENTENCE_END = re.compile(r'[.!?:…]["”’)\]]*\**$')
 INDENT = (5.0, 22.0)                  # points: a paragraph's first line starts this much further in
 
 
-def mark_paragraphs(lines):
+def mark_paragraphs(lines, run_on_labels=()):
     """For books that show a new paragraph by indenting its first line, with no space above it:
     give every line `para` (True where a paragraph starts), which new_paragraph() then goes by.
 
@@ -283,7 +284,10 @@ def mark_paragraphs(lines):
     paragraph of one line, from the line above) and the line above it ends a sentence or isn't in
     its column. Lines that step sideways round a picture don't end sentences, so they aren't
     taken for paragraphs. A column's first line that isn't indented carries on the paragraph
-    before it, wherever that broke."""
+    before it, wherever that broke. A line set flush that opens with a label starts a paragraph
+    after a sentence's end, unless the line before is stretched to the column's edge, or the
+    label is one of `run_on_labels` (as the plan gives them, without the colon: labels the book
+    only ever sets within a paragraph, such as an item's "Energy cost to create")."""
     def group(l):
         return (l['page'], l['column'], l.get('box'))
 
@@ -291,8 +295,11 @@ def mark_paragraphs(lines):
     pos = {id(l): i for i, l in enumerate(lines)}
     hang = None                       # (group, x0, label style) of a labelled line set flush, its later lines hanging
     edge = {}                         # each column's left edge: the least x0 of its lines
+    gaps = collections.defaultdict(list)
     for l in body:
         edge[group(l)] = min(edge.get(group(l), l['x0']), l['x0'])
+        gaps[group(l)] += word_gaps(l)
+    spacing = {g: sorted(v)[len(v) // 2] for g, v in gaps.items() if len(v) >= 10}   # each column's usual word space
     for i, l in enumerate(body):
         prev = body[i - 1] if i and group(body[i - 1]) == group(l) and pos[id(body[i - 1])] == pos[id(l)] - 1 and \
             0 < l['baseline'] - body[i - 1]['baseline'] < 2.5 * l['size'] else None
@@ -336,8 +343,13 @@ def mark_paragraphs(lines):
             # the margin, with no label, is a paragraph's first line after them
             l['para'] = bool(ended and nxt is not None and not starts_with_label(nxt) and
                              INDENT[0] <= l['x0'] - nxt['x0'] <= INDENT[1])
-        elif not l['para'] and ended and starts_with_label(l) and not label_carried_over(body, i, prev, pos):
-            # a labelled line set flush, its own lines hanging under it ("Attributes: ST 10 [0];")
+        elif not l['para'] and ended and starts_with_label(l) and not label_carried_over(body, i, prev, pos) and \
+                not (prev is not None and stretched(prev, spacing.get(group(l)))) and \
+                not (prev is not None and l['spans'][0]['text'].strip().rstrip(':') in run_on_labels):
+            # a labelled line set flush, its own lines hanging under it ("Attributes: ST 10 [0];");
+            # but not after a line stretched out to the column's edge, which no paragraph ends
+            # with (a sentence ends within the paragraph, the next opening with a label: "... the
+            # wick. Energy cost: 30")
             l['para'] = True
         if starts_with_label(l) and l['para'] and abs(l['x0'] - edge[group(l)]) < 1.5:
             hang = (group(l), l['x0'], label_style(l))
@@ -346,6 +358,19 @@ def mark_paragraphs(lines):
         elif l['para'] or not hang or hang[0] != group(l) or l['x0'] <= hang[1] + 1:
             hang = None
     return lines
+
+
+def word_gaps(l):
+    """The blanks between a line's words, in points (none for a line of fewer than four words)."""
+    ws = l.get('words') or []
+    return [b[1] - a[2] for a, b in zip(ws, ws[1:])] if len(ws) >= 4 else []
+
+
+def stretched(l, usual):
+    """True when a line's words are spaced well beyond the column's usual word space: a justified
+    line stretched to the column's edge, which never ends a paragraph."""
+    g = word_gaps(l)
+    return bool(usual and g) and sum(g) / len(g) >= 1.6 * usual
 
 
 def label_carried_over(body, i, prev, pos):

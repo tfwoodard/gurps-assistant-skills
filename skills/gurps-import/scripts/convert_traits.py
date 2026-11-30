@@ -307,7 +307,7 @@ def convert_chapter(layout, plan, taken=None, words=None, dictionary=None, skill
     lines, list_entries = take_lists(lines, plan, report, vocab, source, chapter)
     table_entries += list_entries
     if plan.get('indent', True):
-        mark_paragraphs(lines)
+        mark_paragraphs(lines, set(plan.get('run_on_labels', [])))
     body = [l for l in lines if not l.get('box')]
     not_traits = {(n['page'], n['text']) for n in plan.get('not_traits', [])}
     trait_sections = {(s['page'], s['heading'].lower()): s for s in plan.get('sections', [])}

@@ -658,6 +658,30 @@ class ParagraphTest(unittest.TestCase):
             p.line('yard.')
         self.assertEqual([m for _, m in self.marks(build)], [True, False, False, False])
 
+    def test_a_label_after_a_stretched_line_runs_on_and_after_a_naturally_spaced_one_opens_a_line(self):
+        def run(stretch):
+            p = Page()
+            p.para('(a) A lamp of tin or brass,', 'lit by the keeper of the', 'marsh each night at dusk')
+            l = p.line('and put out at dawn.')
+            if stretch:                     # justified out to the column's edge: each blank widened
+                for k, w in enumerate(l['words']):
+                    w[1] += 12.0 * k
+                    w[2] += 12.0 * k
+                l['x1'] = l['words'][-1][2]
+            self.styled(p, [('Energy cost:', False, True), ('30 for every', False, False)])
+            p.line('yard.')
+            return [para for _, para in ((x['text'], x['para']) for x in entry_text.mark_paragraphs(p.lines))]
+        self.assertEqual(run(True), [True, False, False, False, False, False])
+        self.assertEqual(run(False), [True, False, False, False, True, False])
+
+    def test_a_label_the_plan_says_runs_on_never_starts_a_paragraph(self):
+        p = Page()
+        p.para('(a) A lamp of tin.')
+        self.styled(p, [('Energy cost:', False, True), ('30 for every', False, False)])
+        p.line('yard.')
+        marks = [x['para'] for x in entry_text.mark_paragraphs(p.lines, {'Energy cost'})]
+        self.assertEqual(marks, [True, False, False])
+
     @staticmethod
     def styled(p, spans, indent=0.0):
         """A line of (text, bold, italic) runs."""
