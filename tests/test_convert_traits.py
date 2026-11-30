@@ -649,6 +649,15 @@ class ParagraphTest(unittest.TestCase):
             labelled(p, 'Advantages', 'Lamp Sense [5].')
         self.assertEqual([m for _, m in self.marks(build)], [True, True, False, False, False, False, False, True])
 
+    def test_a_label_broken_over_a_column_turn_carries_on_in_the_next_column(self):
+        def build(p):
+            p.para('A lamp lit for a night.')
+            self.styled(p, [('Lit by the keeper.', False, False), ('Energy cost to', False, True)])
+            p.at(column='right', y=80.0)
+            self.styled(p, [('create:', False, True), ('30 for every', False, False)])
+            p.line('yard.')
+        self.assertEqual([m for _, m in self.marks(build)], [True, False, False, False])
+
     @staticmethod
     def styled(p, spans, indent=0.0):
         """A line of (text, bold, italic) runs."""

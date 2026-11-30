@@ -336,7 +336,7 @@ def mark_paragraphs(lines):
             # the margin, with no label, is a paragraph's first line after them
             l['para'] = bool(ended and nxt is not None and not starts_with_label(nxt) and
                              INDENT[0] <= l['x0'] - nxt['x0'] <= INDENT[1])
-        elif not l['para'] and ended and starts_with_label(l):
+        elif not l['para'] and ended and starts_with_label(l) and not label_carried_over(body, i, prev, pos):
             # a labelled line set flush, its own lines hanging under it ("Attributes: ST 10 [0];")
             l['para'] = True
         if starts_with_label(l) and l['para'] and abs(l['x0'] - edge[group(l)]) < 1.5:
@@ -346,6 +346,18 @@ def mark_paragraphs(lines):
         elif l['para'] or not hang or hang[0] != group(l) or l['x0'] <= hang[1] + 1:
             hang = None
     return lines
+
+
+def label_carried_over(body, i, prev, pos):
+    """True when body[i], a column's first line opening with a label, carries on a label broken
+    over the column turn: the line before it in reading order (in the same box, or none) ends in
+    the label's own style without ending a sentence ("... Energy cost to" / "create: 30")."""
+    if prev is not None or not i or pos[id(body[i - 1])] != pos[id(body[i])] - 1:
+        return False
+    before, l = body[i - 1], body[i]
+    last = next((sp for sp in reversed(before.get('spans') or []) if sp['text'].strip()), None)
+    return (before.get('box') == l.get('box') and last is not None and (last['bold'] or last['italic']) and
+            (last['bold'], last['italic']) == label_style(l) and not re.search(r'[.:!?]\**$', last['text'].rstrip()))
 
 
 def label_style(l):
