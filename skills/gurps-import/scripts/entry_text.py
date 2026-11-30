@@ -694,6 +694,8 @@ def whole_end(w):
 
 
 FLUSH_GAP = 2.0          # x the type size: the least gap before a cell of a flush-right last column
+FIGURE_GAP = 1.0         # x the type size: ...or before one that is a figure alone
+FIGURE_CELL = re.compile(r'^(?:[+−–-]?\d[\d,.]*%?|[×x]\d[\d.]*)$')
 TABLE_NOTE = re.compile(r'^[*†‡]+')   # a line's first word: a note under a table, keyed to a mark in its cells
 
 
@@ -703,7 +705,8 @@ def flush_right_tails(headers, rows, size, right):
 
     It reads so when the header's last line ends at the rows' right edge after a wide gap, and so
     do at least two rows and half of them: each such row's cell is the words after its last gap
-    of FLUSH_GAP x the type size or more ("Bake a loaf ... 1 hr." over "Darn a sock 10 min."). A
+    of FLUSH_GAP x the type size or more ("Bake a loaf ... 1 hr." over "Darn a sock 10 min."), or
+    a figure alone after a gap of FIGURE_GAP x the size ("Crates from the far wharf -5"). A
     line ending at the right edge with no such gap, starting where cells of that column start or
     further right, is all that column's (its cell carried on to a line of its own). One ending at
     the right edge any further left is prose, and the lines are no such table. A line that stops
@@ -713,7 +716,13 @@ def flush_right_tails(headers, rows, size, right):
 
     def last_gap(ws):
         ks = [k for k in range(1, len(ws)) if ws[k][1] - ws[k - 1][2] >= FLUSH_GAP * size]
-        return ks[-1] if ks else None
+        if ks:
+            return ks[-1]
+        # a figure ("-5") that a long cell before it comes close to: still the column's own, its
+        # gap wider than a word space by far
+        if len(ws) > 1 and FIGURE_CELL.match(ws[-1][0]) and ws[-1][1] - ws[-2][2] >= FIGURE_GAP * size:
+            return len(ws) - 1
+        return None
 
     head = headers[-1]['words']
     if last_gap(head) is None or abs(head[-1][2] - right) > tol:
@@ -1177,6 +1186,13 @@ def with_text_tables(lines, report, where, empty=()):
             rows.append(lines[j])
             prev = lines[j]
             j += 1
+        # A heading under the rows that starts the text after them ("Item" over a paragraph) was
+        # taken for a group heading among them: the rows end before it when they read as a table
+        # without it, and don't with it.
+        k = max((k for k, r in enumerate(rows) if r.get('heading')), default=0)
+        if k >= 2 and read_grouped_table(headers, rows, empty)[3] and not read_grouped_table(headers, rows[:k], empty)[3]:
+            j -= len(rows) - k
+            rows = rows[:k]
         if len(rows) < 2:
             out += headers + rows
             i = j

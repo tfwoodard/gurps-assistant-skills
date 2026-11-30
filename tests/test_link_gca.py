@@ -216,5 +216,13 @@ class LinkGca(unittest.TestCase):
         self.assertIn('wrote 0 entries', r.stdout)
 
 
+class CitedPages(unittest.TestCase):
+    def test_a_code_ending_in_a_figure_takes_a_colon_before_its_page(self):
+        sys.path.insert(0, SCRIPTS)
+        import link_gca
+        self.assertEqual(link_gca.cited('ML12, ML2:7-9, LT:XY14, ML3/40:6'),
+                         {('ML', 12), ('ML2', 7), ('ML2', 8), ('ML2', 9), ('LT:XY', 14), ('ML3/40', 6)})
+
+
 if __name__ == '__main__':
     unittest.main()

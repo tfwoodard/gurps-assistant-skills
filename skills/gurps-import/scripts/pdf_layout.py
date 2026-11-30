@@ -101,6 +101,7 @@ NOT_BOXES = set()                        # ids of frames that are no panels (--n
 SET_GUTTERS = {}                         # printed page -> its gutters, as the plan gives them (--set-gutters)
 BAND_PAGES = set()                       # printed pages read in bands between panels across the page (--band-pages)
 ONE_COLUMN_BOXES = set()                 # ids of panels read as one column, whatever their blanks (--one-column-boxes)
+PANELS = {}                              # printed page -> panels the PDF doesn't mark, as the plan gives them (--panels)
 REPLACE_CHARS = {}                       # characters a book's fonts give wrongly -> what the page prints (--replace-chars)
 CHARS_REPLACED = collections.Counter()
 # A glyph whose font gives no character for it comes through as "(cid:129)". It is almost always
@@ -667,14 +668,15 @@ def find_boxes(page, page_no, notes=None):
     return sorted(set(boxes), key=lambda b: (b[1], b[0]))
 
 
-def banded_panels(page):
+def banded_panels(page, given=()):
     """Tables set on a panel of their own with some rows tinted: a filled rectangle, smaller than
     the page, with thick strokes of tint lying inside it (the tinted rows). Such a table can be
-    wider than a column of the page; its rows are single lines right across it."""
+    wider than a column of the page; its rows are single lines right across it. A panel the plan
+    places (`given`, as (x0, top, x1, bottom)) is one too when the strokes lie in it."""
     area = page.width * page.height
     bands = [l for l in page.lines if abs(l['top'] - l['bottom']) < 1 and (l.get('linewidth') or 0) > RULE_MAX_WIDTH]
     out = []
-    for r in page.rects:
+    for r in list(page.rects) + [dict(zip(('x0', 'top', 'x1', 'bottom'), g), fill=True) for g in given]:
         if not r.get('fill'):
             continue
         w, h = r['x1'] - r['x0'], r['bottom'] - r['top']
@@ -1191,7 +1193,9 @@ def page_lines(page, page_no, icon_fonts=(), marks=None, shapes=None, regions=No
     if icon_text:
         words += icon_words(page, words, icon_text, marks_here, shapes_here, icons_alone)
     boxes = find_boxes(page, page_no, notes) if regions is not None else []
-    panels = set(banded_panels(page)) if regions is not None else set()
+    # panels set off by nothing the reader can see (a white panel on a white ground): the plan's
+    boxes += [tuple(b) for b in PANELS.get(page_no, [])] if regions is not None else []
+    panels = set(banded_panels(page, PANELS.get(page_no, []))) if regions is not None else set()
     boxes = sorted(set(boxes) | panels, key=lambda b: (b[1], b[0]))
     gone = [b for b in boxes if text_runs_over(b, words, page_no, notes, (page.width, page.height))]
     within = lambda b, o: o != b and o[0] <= b[0] and o[1] <= b[1] and o[2] >= b[2] and o[3] >= b[3]
@@ -1429,10 +1433,29 @@ def set_gutters(specs):
     return out
 
 
+def panel_specs(specs):
+    """--panels values -> {printed page: [(x0, top, x1, bottom)...]}: "112=63,545,375,740"; a page
+    can be named more than once."""
+    out = {}
+    for s in specs:
+        page, _, xs = s.partition('=')
+        try:
+            box = tuple(float(x) for x in xs.split(','))
+            p = int(page)
+        except ValueError:
+            box, p = (), 0
+        if len(box) != 4 or not (box[0] < box[2] and box[1] < box[3]):
+            sys.exit(f'--panels {s}: write PAGE=X0,TOP,X1,BOTTOM')
+        out.setdefault(p, []).append(box)
+    return out
+
+
 def read(pdf_path, first, last, offset, icon_fonts=(), boxes=False, icon_text=None, margin_lines=(),
          aside_fonts=(), icons_alone=False, replace_chars=None, not_boxes=(), usual_gutters=None, set_gutters=None,
-         band_pages=(), sheet_pages=(), one_column_boxes=()):
+         band_pages=(), sheet_pages=(), one_column_boxes=(), panels=None):
     CASE_FIXED.clear()
+    PANELS.clear()
+    PANELS.update(panels or {})
     ONE_COLUMN_BOXES.clear()
     ONE_COLUMN_BOXES.update(one_column_boxes)
     BAND_PAGES.clear()
@@ -1565,6 +1588,9 @@ def main(argv=None):
     ap.add_argument('--one-column-boxes', nargs='*', default=[], metavar='PAGE.N',
                     help='panels, by the id a first reading gave them, read as one column: a table set across a '
                          'panel whose blanks were taken for a gutter')
+    ap.add_argument('--panels', nargs='*', default=[], metavar='PAGE=X0,TOP,X1,BOTTOM',
+                    help='panels the PDF draws nothing to mark (a white panel on a white ground), by printed '
+                         'page and place in points from the top left: read with --boxes like any other')
     ap.add_argument('--sheet-pages', nargs='*', default=[], metavar='PAGES',
                     help='printed pages, or ranges, that are filled-in forms (character sheets): their words go '
                          'to `sheets`, with position and font, and none to `lines`')
@@ -1594,7 +1620,8 @@ def main(argv=None):
                 for k, x in (u.split('=', 1) for u in a.usual_gutters)},
                set_gutters(a.set_gutters),
                {p for r in a.band_pages for p in range(parse_pages(r)[0], parse_pages(r)[1] + 1)},
-               {p for r in a.sheet_pages for p in range(parse_pages(r)[0], parse_pages(r)[1] + 1)}, a.one_column_boxes)
+               {p for r in a.sheet_pages for p in range(parse_pages(r)[0], parse_pages(r)[1] + 1)}, a.one_column_boxes,
+               panel_specs(a.panels))
     if doc['pages_without_text']:
         print('no text layer on printed pages ' + ', '.join(map(str, doc['pages_without_text'])) +
               ': look at the page images, and ask before running OCR', file=sys.stderr)

@@ -556,6 +556,43 @@ class HeaderAndFootTest(unittest.TestCase):
         self.assertEqual((report['errors'], len(out)), ([], 4))
         self.assertEqual(report['not_tables'][0]['why'], 'the lines under it are a list keyed by a roll')
 
+    def test_a_figure_set_close_after_a_long_cell_is_still_the_flush_right_columns(self):
+        lines = [line(200.0, [(60, 'Load'), right(200, 'Penalty')], True),
+                 line(211.0, [(60, 'Heavy sacks'), right(200, '+4')]),
+                 line(222.0, [(60, 'Crates from the far wharf'), right(200, '-5')]),    # 1.2 sizes apart
+                 line(233.0, [(60, 'Feathers,'), right(200, 'Impossible')]),
+                 line(244.0, [(66, 'loose ones')])]
+        out, report = self.read(lines)
+        self.assertEqual(report['errors'], [])
+        self.assertEqual(out[0]['block']['rows'], [['Heavy sacks', '+4'], ['Crates from the far wharf', '-5'],
+                                                   ['Feathers, loose ones', 'Impossible']])
+
+    def test_a_word_set_close_after_a_long_cell_is_not_taken_for_the_column(self):
+        lines = [line(200.0, [(60, 'Load'), right(200, 'Penalty')], True),
+                 line(211.0, [(60, 'Heavy sacks'), right(200, '+4')]),
+                 line(222.0, [(60, 'Crates from the barges'), right(200, 'wharf')]),      # 1.2 sizes apart
+                 line(233.0, [(60, 'Feathers,'), right(200, 'Impossible')])]
+        out, report = self.read(lines)
+        self.assertEqual(len(out), 4)
+        self.assertEqual(report['not_tables'][0]['why'], 'the lines under it read as one column')
+
+    def test_a_heading_under_the_rows_that_starts_the_text_after_them_ends_the_table(self):
+        item = line(253.0, [(56, 'Lantern')])
+        item['heading'], item['size'] = 4, 11.0
+        lines = [line(200.0, [(60, 'Wick'), right(200, 'Oil')], True),
+                 line(211.0, [(60, 'Short wick'), right(200, 'Thin')]),
+                 line(222.0, [(60, 'Long wick'), right(200, 'Thick')]),
+                 line(233.0, [(60, 'Double wick'), right(200, 'Whale')]),
+                 item,
+                 line(265.0, [(68, 'A tin lantern can be made to')]),
+                 line(276.0, [(56, 'hold the spell for a night.')])]
+        out, report = self.read(lines)
+        self.assertEqual(report['errors'], [])
+        self.assertEqual(out[0]['block']['rows'], [['Short wick', 'Thin'], ['Long wick', 'Thick'],
+                                                   ['Double wick', 'Whale']])
+        self.assertEqual([l['text'] for l in out[1:]], ['Lantern', 'A tin lantern can be made to',
+                                                       'hold the spell for a night.'])
+
     def test_cells_the_plan_says_are_printed_blank_pass(self):
         lines = [line(200.0, [(60, 'Degree'), (120, 'Wind'), (180, 'Notes')], True),
                  line(211.0, [(60, '0'), (120, 'Calm'), (180, 'Smoke rises')]),

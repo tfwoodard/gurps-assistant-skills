@@ -134,6 +134,10 @@ PDF or anything read from it into the repo.
    - a table set across a panel whose blanks the reader took for a gutter (its last
      column read after the rest): name the panel (`--one-column-boxes 194.1`, the plan's
      `one_column_boxes`).
+   - a panel the PDF draws nothing to mark (a white panel on a white ground, where
+     another printing tinted it): see it in the page image, take its place from the
+     page's filled shapes, and give it (`--panels 112=63,545,375,740`, the plan's
+     `panels`), in points from the page's top left; it is then read like any box.
    - a table set across the page on stripes of tint (stacked thick strokes): its
      rows, and the notes under it, are read as whole lines (notes set in two columns
      of their own are read in those), and the page's gutters are found from the
