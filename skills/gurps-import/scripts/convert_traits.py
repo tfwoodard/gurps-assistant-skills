@@ -201,12 +201,14 @@ def see_only(lines):
 def group_headings(lines, is_heading):
     """[(kind, run of lines)]: consecutive heading lines of one size, close together, are one
     heading, and so are the lines either side of a line of joining words set in another size, and
-    a line ending on a joining word and the line under it (a title's first line set smaller: the
-    run takes the larger line's size and level); every other line is its own run."""
+    a line ending on a joining word and a larger line under it (a title's first line set smaller:
+    the run takes the larger line's size and level; a name ending so, such as "Lit On", keeps
+    apart from the smaller cost under it); every other line is its own run."""
     out = []
     for l in lines:
         prev = out[-1][1][-1] if out and out[-1][0] == 'heading' else None
-        alike = prev is not None and (near(prev['size'], l['size']) or joining_words(l) or ends_open(prev) or
+        alike = prev is not None and (near(prev['size'], l['size']) or joining_words(l) or
+                                      (ends_open(prev) and l['size'] > prev['size']) or
                                       (joining_words(prev) and len(out[-1][1]) > 1 and near(out[-1][1][-2]['size'], l['size'])))
         if is_heading(l) and alike and prev['page'] == l['page'] and prev['column'] == l['column'] and \
                 0 < l['baseline'] - prev['baseline'] < 1.6 * max(l['size'], prev['size']):

@@ -899,6 +899,12 @@ class HeadingLinesTest(unittest.TestCase):
         self.assertEqual([(l['size'], l['heading']) for l in runs[0][1]], [(20.0, 1), (20.0, 1)])
         self.assertEqual(a['size'], 15.0)      # the layout's own line is left as read
 
+    def test_a_name_ending_on_a_joining_word_keeps_apart_from_a_smaller_line_under_it(self):
+        # a modifier "Lamp Lit On" with its cost "Variable" set smaller under it: two runs
+        a, b = self.head('Lamp Lit On', 14.0, 70.0), self.head('Variable', 11.0, 83.0)
+        b['heading'] = 6
+        self.assertEqual(self.runs([a, b]), [('heading', ['Lamp Lit On']), ('heading', ['Variable'])])
+
 
 if __name__ == '__main__':
     unittest.main()
