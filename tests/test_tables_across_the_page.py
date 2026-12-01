@@ -128,6 +128,41 @@ def draw_panel_page(path):
     c.save()
 
 
+def draw_column_down_to_the_table_page(path):
+    """Three columns over a table with no title, the left column running on to a line over the
+    table's header; the table's last two rows left untinted, then a note under it."""
+    c = canvas.Canvas(path, pagesize=A4)
+    w, h = A4
+    c.setFont('Helvetica', 9)
+    for k in range(10):
+        for x, t in zip(COLS, ('Keepers trim the wicks.', 'Gulls circle the tower.', 'Fog rolls in at dusk.')):
+            c.drawString(x, h - 80 - 11 * k, t)
+    c.drawString(50, h - 190, 'The left column goes on')
+    c.drawString(50, h - 201, 'down to the lamp table.')
+    c.setFont('Helvetica-BoldOblique', 9)
+    for x, t in ((55, 'Lamp'), (195, 'Reach'), (300, 'Oil'), (420, 'Cost')):
+        c.drawString(x, h - 214, t)
+    names = ('Brass Lamp of the Quay', 'Tin Lantern of the Mole', 'Glass Beacon of the Point',
+             'Copper Lamp of the Pier', 'Iron Brazier of the Wall', 'Horn Lantern of the Ferry')
+    for k, name in enumerate(names):
+        y = h - 225 - 11 * k
+        if k < 4:
+            c.setLineWidth(8)
+            c.setStrokeColorRGB(0.85, 0.9, 0.95)
+            c.line(50, y + 3, 545, y + 3)
+        c.setFont('Helvetica', 9)
+        c.drawString(55, y, name)
+        c.drawString(195, y, f'{k + 2} yards')
+        c.drawString(300, y, f'{k + 1} pints a night')
+        c.drawString(420, y, f'${10 * (k + 1)}')
+    c.drawString(50, h - 300, '[1] Trimmed at dusk by the keeper.')
+    c.drawString(220, h - 300, '[2] Lit again at midnight.')
+    c.drawString(50, h - 330, 'Every lamp is trimmed at dusk and again at midnight by the keeper on watch.')
+    c.drawString(270, h - 812, '9 LAMPS')                                  # the page's foot
+    c.showPage()
+    c.save()
+
+
 def draw_box_page(path):
     c = canvas.Canvas(path, pagesize=A4)
     w, h = A4
@@ -197,6 +232,28 @@ class TablesAcrossThePageTest(unittest.TestCase):
         at = boxed.index('Notes')
         self.assertEqual(boxed[at + 1:], ['[1] Seen only on a clear night, and then', 'only from the cliffs above the harbour.',
                                           '[2] Needs a keeper to work the shutter', 'all night, in fog as well as in storms.'])
+
+    def test_a_column_running_down_to_the_table_ends_in_its_column(self):
+        doc = self.layout(draw_column_down_to_the_table_page)
+        lines = [(l['column'], l['text']) for l in doc['lines']]
+        at = lines.index(('left', 'The left column goes on'))
+        self.assertEqual(lines[at + 1], ('left', 'down to the lamp table.'))
+        # read before the middle column starts, and the header stays with the table
+        self.assertLess(lines.index(('left', 'down to the lamp table.')), lines.index(('middle', 'Gulls circle the tower.')))
+        self.assertEqual(lines[[t for _, t in lines].index('Lamp Reach Oil Cost')][0], 'full')
+
+    def test_rows_left_untinted_under_the_last_stroke_are_rows_of_the_table(self):
+        doc = self.layout(draw_column_down_to_the_table_page)
+        lines = [(l['column'], l['text']) for l in doc['lines']]
+        rows = [(c, t) for c, t in lines if 'yards' in t]
+        self.assertEqual(len(rows), 6)
+        self.assertEqual({c for c, _ in rows}, {'full'})
+        self.assertTrue(rows[-1][1].startswith('Horn Lantern of the Ferry 7 yards'))
+        # notes in two columns of their own under it end the rows, and are read in their columns
+        texts = [t for _, t in lines]
+        self.assertIn('[1] Trimmed at dusk by the keeper.', texts)
+        self.assertIn('[2] Lit again at midnight.', texts)
+        self.assertIn('Every lamp is trimmed at dusk and again at midnight by the keeper on watch.', texts)
 
     def test_a_box_with_a_lead_in_across_it_is_read_in_its_columns(self):
         doc = self.layout(draw_box_page)
