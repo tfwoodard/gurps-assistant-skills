@@ -122,6 +122,57 @@ class FootMarginAndPanelTest(unittest.TestCase):
         doc = self.read(draw, '--boxes', '--one-column-boxes', '1.1')
         self.assertEqual(rows(doc), [f'Gale {k} Some spray {k}' for k in range(8)])
 
+    def test_a_panel_the_pdf_does_not_mark_is_read_as_one_where_the_plan_places_it(self):
+        def draw(c, h):
+            c.setFont('Helvetica', 9.5)
+            for x in (55, 315):
+                for k in range(30):
+                    c.drawString(x, h - 60 - 11 * k, 'the keeper trims the wick and the lamp')
+            # a white panel on the white page, across both columns, under them
+            c.setFillColorRGB(1, 1, 1)
+            c.rect(50, h - 740, 510, 330, stroke=0, fill=1)
+            c.setFillColorRGB(0, 0, 0)
+            c.setFont('Helvetica-Bold', 14)
+            c.drawString(60, h - 440, 'Moth Lantern')
+            c.setFont('Helvetica', 9.5)
+            for k in range(20):
+                c.drawString(60, h - 460 - 11 * k, f'a lantern line {k} runs right across the panel past the gutter')
+        def panel_lines(doc):
+            return [l['text'] for l in doc['lines'] if l.get('box')]
+        doc = self.read(draw, '--boxes')
+        self.assertEqual(doc['regions'], [])
+        doc = self.read(draw, '--boxes', '--panels', '1=50,400,560,742')
+        self.assertEqual([r['id'] for r in doc['regions']], ['1.1'])
+        self.assertEqual(panel_lines(doc), ['Moth Lantern'] + [
+            f'a lantern line {k} runs right across the panel past the gutter' for k in range(20)])
+        self.assertEqual(doc['regions'][0].get('bands'), None)
+        r = subprocess.run([sys.executable, os.path.join(SCRIPTS, 'pdf_layout.py'), 'none.pdf', '--pages', '1',
+                            '--panels', '1=50,400'], capture_output=True, text=True)
+        self.assertIn('write PAGE=X0,TOP,X1,BOTTOM', r.stderr)
+
+    def test_a_placed_panel_with_tinted_rows_is_read_a_row_to_a_line(self):
+        def draw(c, h):
+            c.setFont('Helvetica', 9.5)
+            for x in (55, 315):
+                for k in range(30):
+                    c.drawString(x, h - 60 - 11 * k, 'the keeper trims the wick and the lamp')
+            c.setFillColorRGB(1, 1, 1)
+            c.rect(60, h - 700, 300, 200, stroke=0, fill=1)
+            # every other row tinted: a thick stroke across the panel behind it
+            c.setStrokeColorRGB(0.9, 0.85, 0.8)
+            c.setLineWidth(11)
+            for k in range(0, 8, 2):
+                y = h - 530 - 11 * k + 3
+                c.line(61, y, 359, y)
+            c.setFillColorRGB(0, 0, 0)
+            for k in range(8):
+                c.drawString(70, h - 530 - 11 * k, f'Gale {k}')
+                c.drawString(250, h - 530 - 11 * k, f'Some spray {k}')
+        doc = self.read(draw, '--boxes', '--panels', '1=60,490,360,702')
+        self.assertEqual([r.get('bands') for r in doc['regions']], [True])
+        rows = [l['text'] for l in doc['lines'] if l.get('box') and 'Gale' in l['text']]
+        self.assertEqual(rows, [f'Gale {k} Some spray {k}' for k in range(8)])
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -119,10 +119,12 @@ def words(name):
 
 
 def cited(page_tag):
-    """page() -> {(book code, page)}: "M23, B243" -> {("M", 23), ("B", 243)}; "B29-31" gives 29 to 31."""
+    """page() -> {(book code, page)}: "M23, B243" -> {("M", 23), ("B", 243)}; "B29-31" gives 29 to 31. A
+    code ending in a figure is written with a colon before the page ("PU2:12" -> ("PU2", 12))."""
     out = set()
     for part in re.split(r'\s*,\s*', page_tag or ''):
-        m = re.match(r'^\s*([A-Za-z][A-Za-z0-9]*?)(\d+)(?:\s*-\s*(\d+))?', part)
+        m = re.match(r'^\s*([A-Za-z][A-Za-z0-9:/]*?):(\d+)(?:\s*-\s*(\d+))?', part) or \
+            re.match(r'^\s*([A-Za-z][A-Za-z0-9:/]*?)(\d+)(?:\s*-\s*(\d+))?', part)
         if m:
             first = int(m.group(2))
             last = int(m.group(3)) if m.group(3) and int(m.group(3)) >= first else first

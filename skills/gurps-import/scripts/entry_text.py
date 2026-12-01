@@ -3,6 +3,7 @@
 Pure functions, no I/O. Each takes the converter's `report` where it has something
 to say, so nothing is decided silently.
 """
+import collections
 import re
 import unicodedata
 
@@ -275,7 +276,7 @@ SENTENCE_END = re.compile(r'[.!?:…]["”’)\]]*\**$')
 INDENT = (5.0, 22.0)                  # points: a paragraph's first line starts this much further in
 
 
-def mark_paragraphs(lines):
+def mark_paragraphs(lines, run_on_labels=()):
     """For books that show a new paragraph by indenting its first line, with no space above it:
     give every line `para` (True where a paragraph starts), which new_paragraph() then goes by.
 
@@ -283,7 +284,10 @@ def mark_paragraphs(lines):
     paragraph of one line, from the line above) and the line above it ends a sentence or isn't in
     its column. Lines that step sideways round a picture don't end sentences, so they aren't
     taken for paragraphs. A column's first line that isn't indented carries on the paragraph
-    before it, wherever that broke."""
+    before it, wherever that broke. A line set flush that opens with a label starts a paragraph
+    after a sentence's end, unless the line before is stretched to the column's edge, or the
+    label is one of `run_on_labels` (as the plan gives them, without the colon: labels the book
+    only ever sets within a paragraph, such as an item's "Energy cost to create")."""
     def group(l):
         return (l['page'], l['column'], l.get('box'))
 
@@ -291,8 +295,11 @@ def mark_paragraphs(lines):
     pos = {id(l): i for i, l in enumerate(lines)}
     hang = None                       # (group, x0, label style) of a labelled line set flush, its later lines hanging
     edge = {}                         # each column's left edge: the least x0 of its lines
+    gaps = collections.defaultdict(list)
     for l in body:
         edge[group(l)] = min(edge.get(group(l), l['x0']), l['x0'])
+        gaps[group(l)] += word_gaps(l)
+    spacing = {g: sorted(v)[len(v) // 2] for g, v in gaps.items() if len(v) >= 10}   # each column's usual word space
     for i, l in enumerate(body):
         prev = body[i - 1] if i and group(body[i - 1]) == group(l) and pos[id(body[i - 1])] == pos[id(l)] - 1 and \
             0 < l['baseline'] - body[i - 1]['baseline'] < 2.5 * l['size'] else None
@@ -336,8 +343,13 @@ def mark_paragraphs(lines):
             # the margin, with no label, is a paragraph's first line after them
             l['para'] = bool(ended and nxt is not None and not starts_with_label(nxt) and
                              INDENT[0] <= l['x0'] - nxt['x0'] <= INDENT[1])
-        elif not l['para'] and ended and starts_with_label(l):
-            # a labelled line set flush, its own lines hanging under it ("Attributes: ST 10 [0];")
+        elif not l['para'] and ended and starts_with_label(l) and not label_carried_over(body, i, prev, pos) and \
+                not (prev is not None and stretched(prev, spacing.get(group(l)))) and \
+                not (prev is not None and l['spans'][0]['text'].strip().rstrip(':') in run_on_labels):
+            # a labelled line set flush, its own lines hanging under it ("Attributes: ST 10 [0];");
+            # but not after a line stretched out to the column's edge, which no paragraph ends
+            # with (a sentence ends within the paragraph, the next opening with a label: "... the
+            # wick. Energy cost: 30")
             l['para'] = True
         if starts_with_label(l) and l['para'] and abs(l['x0'] - edge[group(l)]) < 1.5:
             hang = (group(l), l['x0'], label_style(l))
@@ -346,6 +358,31 @@ def mark_paragraphs(lines):
         elif l['para'] or not hang or hang[0] != group(l) or l['x0'] <= hang[1] + 1:
             hang = None
     return lines
+
+
+def word_gaps(l):
+    """The blanks between a line's words, in points (none for a line of fewer than four words)."""
+    ws = l.get('words') or []
+    return [b[1] - a[2] for a, b in zip(ws, ws[1:])] if len(ws) >= 4 else []
+
+
+def stretched(l, usual):
+    """True when a line's words are spaced well beyond the column's usual word space: a justified
+    line stretched to the column's edge, which never ends a paragraph."""
+    g = word_gaps(l)
+    return bool(usual and g) and sum(g) / len(g) >= 1.6 * usual
+
+
+def label_carried_over(body, i, prev, pos):
+    """True when body[i], a column's first line opening with a label, carries on a label broken
+    over the column turn: the line before it in reading order (in the same box, or none) ends in
+    the label's own style without ending a sentence ("... Energy cost to" / "create: 30")."""
+    if prev is not None or not i or pos[id(body[i - 1])] != pos[id(body[i])] - 1:
+        return False
+    before, l = body[i - 1], body[i]
+    last = next((sp for sp in reversed(before.get('spans') or []) if sp['text'].strip()), None)
+    return (before.get('box') == l.get('box') and last is not None and (last['bold'] or last['italic']) and
+            (last['bold'], last['italic']) == label_style(l) and not re.search(r'[.:!?]\**$', last['text'].rstrip()))
 
 
 def label_style(l):
@@ -694,6 +731,8 @@ def whole_end(w):
 
 
 FLUSH_GAP = 2.0          # x the type size: the least gap before a cell of a flush-right last column
+FIGURE_GAP = 1.0         # x the type size: ...or before one that is a figure alone
+FIGURE_CELL = re.compile(r'^(?:[+−–-]?\d[\d,.]*%?|[×x]\d[\d.]*)$')
 TABLE_NOTE = re.compile(r'^[*†‡]+')   # a line's first word: a note under a table, keyed to a mark in its cells
 
 
@@ -703,7 +742,8 @@ def flush_right_tails(headers, rows, size, right):
 
     It reads so when the header's last line ends at the rows' right edge after a wide gap, and so
     do at least two rows and half of them: each such row's cell is the words after its last gap
-    of FLUSH_GAP x the type size or more ("Bake a loaf ... 1 hr." over "Darn a sock 10 min."). A
+    of FLUSH_GAP x the type size or more ("Bake a loaf ... 1 hr." over "Darn a sock 10 min."), or
+    a figure alone after a gap of FIGURE_GAP x the size ("Crates from the far wharf -5"). A
     line ending at the right edge with no such gap, starting where cells of that column start or
     further right, is all that column's (its cell carried on to a line of its own). One ending at
     the right edge any further left is prose, and the lines are no such table. A line that stops
@@ -713,7 +753,13 @@ def flush_right_tails(headers, rows, size, right):
 
     def last_gap(ws):
         ks = [k for k in range(1, len(ws)) if ws[k][1] - ws[k - 1][2] >= FLUSH_GAP * size]
-        return ks[-1] if ks else None
+        if ks:
+            return ks[-1]
+        # a figure ("-5") that a long cell before it comes close to: still the column's own, its
+        # gap wider than a word space by far
+        if len(ws) > 1 and FIGURE_CELL.match(ws[-1][0]) and ws[-1][1] - ws[-2][2] >= FIGURE_GAP * size:
+            return len(ws) - 1
+        return None
 
     head = headers[-1]['words']
     if last_gap(head) is None or abs(head[-1][2] - right) > tol:
@@ -1177,6 +1223,13 @@ def with_text_tables(lines, report, where, empty=()):
             rows.append(lines[j])
             prev = lines[j]
             j += 1
+        # A heading under the rows that starts the text after them ("Item" over a paragraph) was
+        # taken for a group heading among them: the rows end before it when they read as a table
+        # without it, and don't with it.
+        k = max((k for k, r in enumerate(rows) if r.get('heading')), default=0)
+        if k >= 2 and read_grouped_table(headers, rows, empty)[3] and not read_grouped_table(headers, rows[:k], empty)[3]:
+            j -= len(rows) - k
+            rows = rows[:k]
         if len(rows) < 2:
             out += headers + rows
             i = j
