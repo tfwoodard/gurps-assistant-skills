@@ -98,6 +98,9 @@ class CapitalsTest(unittest.TestCase):
         self.assertEqual(entry_text.fix_case('Who Trims the Wick?'), 'Who Trims the Wick?')
         # each part of a word joined by a hyphen or a slash
         self.assertEqual(entry_text.fix_case('WICK-TRIMMING AND OIL/WAX TABLE'), 'Wick-Trimming and Oil/Wax Table')
+        # ...but a small word between hyphens stays small
+        self.assertEqual(entry_text.fix_case('OAR-AND-SAIL DRILL'), 'Oar-and-Sail Drill')
+        self.assertEqual(entry_text.fix_case('SHIP-TO-SHORE SIGNALS'), 'Ship-to-Shore Signals')
 
 
 class HeadingSizeTest(unittest.TestCase):

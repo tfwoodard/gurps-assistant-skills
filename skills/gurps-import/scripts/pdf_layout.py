@@ -102,7 +102,9 @@ SET_GUTTERS = {}                         # printed page -> its gutters, as the p
 BAND_PAGES = set()                       # printed pages read in bands between panels across the page (--band-pages)
 ONE_COLUMN_BOXES = set()                 # ids of panels read as one column, whatever their blanks (--one-column-boxes)
 PANELS = {}                              # printed page -> panels the PDF doesn't mark, as the plan gives them (--panels)
-REPLACE_CHARS = {}                       # characters a book's fonts give wrongly -> what the page prints (--replace-chars)
+CAPTIONS = {}                            # printed page -> pictures' captions, as the plan gives them (--captions)
+CAPTIONS_FOUND = set()                   # (page, text) of each caption found
+REPLACE_CHARS = {}                      # characters a book's fonts give wrongly -> what the page prints (--replace-chars)
 CHARS_REPLACED = collections.Counter()
 # A glyph whose font gives no character for it comes through as "(cid:129)". It is almost always
 # a symbol (a bullet, a dash) that reads as nonsense where it stands: each is listed in the output
@@ -128,6 +130,7 @@ ITALIC = re.compile(r'italic|oblique', re.I)
 MARGIN_TOP, MARGIN_BOTTOM = 0.06, 0.06   # fractions of the page height
 BASELINE_TOLERANCE = 1.5                 # points between baselines on one line
 WORD_GAP = 0.18                          # a gap wider than this x the type size splits words
+FACE_GAP = 0.12                          # ...or this, where the face changes (a space left out at an italic's end)
 GUTTER_HALF = 5.0                        # points from a lone column's text to the gutter beside it
 GUTTER_ZONE = (0.38, 0.62)               # where to look for a gutter, as fractions of the width
 THIRDS_ZONES = ((0.25, 0.42), (0.58, 0.75))   # where a three-column page's two gutters fall
@@ -170,14 +173,23 @@ def baseline(c, height):
 
 
 DASHES = '-‐‑–—−'
+RAISED_MARKS = '™®'
 
 
 def raised_dashes(chars, height):
     """{id(char): baseline} for a dash or minus set a little above or below the line it belongs
     to ("-500", "1053-1115" with a raised dash): one touching a character of the same size whose
-    baseline is within a quarter of the type size takes that character's baseline."""
+    baseline is within a quarter of the type size takes that character's baseline. So does a
+    raised mark (a trademark sign after a title's last letter): one set smaller, touching the
+    end of a larger character whose top is level with its own."""
     out = {}
     for c in chars:
+        if c['text'] in RAISED_MARKS:
+            d = next((d for d in chars if d is not c and d['size'] > 1.3 * c['size'] and
+                      abs(c['x0'] - d['x1']) < 0.6 and abs(c['top'] - d['top']) < 0.15 * d['size']), None)
+            if d:
+                out[id(c)] = baseline(d, height)
+            continue
         if c['text'] not in DASHES:
             continue
         b = baseline(c, height)
@@ -255,7 +267,11 @@ a little off the line joins the line it touches."""
                     groups.append((b, cur))
                 cur = []
                 continue
-            if cur and c['x0'] - cur[-1]['x1'] > WORD_GAP * min(c['size'], cur[-1]['size']):
+            # A word's letters touch; where the face changes (italic to roman), a book can leave out
+            # the space and set only a gap, narrower than a word space: a gap there parts words too.
+            gap = WORD_GAP if not cur or font_name(c.get('fontname', '')) == font_name(cur[-1].get('fontname', '')) \
+                else FACE_GAP
+            if cur and c['x0'] - cur[-1]['x1'] > gap * min(c['size'], cur[-1]['size']):
                 groups.append((b, cur))
                 cur = []
             cur.append(c)
@@ -668,13 +684,53 @@ def find_boxes(page, page_no, notes=None):
     return sorted(set(boxes), key=lambda b: (b[1], b[0]))
 
 
+def shade(stroke):
+    """A stroke's colour as one figure, its mean component (0 black, 1 white), or None."""
+    c = stroke.get('stroking_color')
+    if isinstance(c, (int, float)):
+        return float(c)
+    if isinstance(c, (list, tuple)) and c and all(isinstance(v, (int, float)) for v in c):
+        return sum(c) / len(c) if len(c) != 4 else 1 - min(1.0, sum(c) / 4)
+    return None
+
+
+def tint_bands(page):
+    """The page's bands of tint: horizontal strokes thicker than a rule. A gradient is drawn the
+    same way, as a stack of thick strokes each touching the next, its shade moving step by step
+    in one direction (a panel's tint, darker at one end); its strokes are no table's stripes and
+    are left out. Alternating stripes, or stripes of one shade, are kept."""
+    bands = [l for l in page.lines if abs(l['top'] - l['bottom']) < 1 and (l.get('linewidth') or 0) > RULE_MAX_WIDTH]
+    stacks = collections.defaultdict(list)
+    for b in bands:
+        stacks[(round(b['x0'] / 2), round(b['x1'] / 2))].append(b)
+    gradient = set()
+    for stack in stacks.values():
+        stack.sort(key=lambda b: b['top'])
+        runs, run = [], [stack[0]]
+        for a, b in zip(stack, stack[1:]):
+            if b['top'] - a['top'] <= max(a.get('linewidth') or 0, b.get('linewidth') or 0) + 0.5:
+                run.append(b)
+            else:
+                runs.append(run)
+                run = [b]
+        runs.append(run)
+        for run in runs:
+            shades = [shade(b) for b in run]
+            if len(run) < 5 or None in shades:
+                continue
+            steps = [b - a for a, b in zip(shades, shades[1:])]
+            if len(set(shades)) >= 5 and (all(s >= 0 for s in steps) or all(s <= 0 for s in steps)):
+                gradient.update(id(b) for b in run)
+    return [b for b in bands if id(b) not in gradient]
+
+
 def banded_panels(page, given=()):
     """Tables set on a panel of their own with some rows tinted: a filled rectangle, smaller than
     the page, with thick strokes of tint lying inside it (the tinted rows). Such a table can be
     wider than a column of the page; its rows are single lines right across it. A panel the plan
     places (`given`, as (x0, top, x1, bottom)) is one too when the strokes lie in it."""
     area = page.width * page.height
-    bands = [l for l in page.lines if abs(l['top'] - l['bottom']) < 1 and (l.get('linewidth') or 0) > RULE_MAX_WIDTH]
+    bands = tint_bands(page)
     out = []
     for r in list(page.rects) + [dict(zip(('x0', 'top', 'x1', 'bottom'), g), fill=True) for g in given]:
         if not r.get('fill'):
@@ -696,8 +752,7 @@ def table_rows(page, words, boxes):
     from a few lines above the first stroke (its title, header and first group) to a line below
     the last, are read as whole lines, so the gaps between its columns are not taken for the
     page's gutters. Returns the ids of those words."""
-    bands = [l for l in page.lines if abs(l['top'] - l['bottom']) < 1 and (l.get('linewidth') or 0) > RULE_MAX_WIDTH
-             and l['x1'] - l['x0'] > 0.5 * page.width and
+    bands = [l for l in tint_bands(page) if l['x1'] - l['x0'] > 0.5 * page.width and
              not any(b[0] - 2 <= l['x0'] and l['x1'] <= b[2] + 2 and b[1] <= l['top'] <= b[3] for b in boxes)]
     stacks = collections.defaultdict(list)
     for b in bands:
@@ -863,8 +918,7 @@ def panel_notes(page, box, words):
     stripe of tint (but an untinted last row), for `order_lines`' blocks, read with the columns
     their own words show. Returns [] when the panel has fewer than three stripes."""
     px0, ptop, px1, pbottom = box
-    bands = [l for l in page.lines if abs(l['top'] - l['bottom']) < 1 and (l.get('linewidth') or 0) > RULE_MAX_WIDTH
-             and px0 - 2 <= l['x0'] and l['x1'] <= px1 + 2 and ptop <= l['top'] <= pbottom]
+    bands = [l for l in tint_bands(page) if px0 - 2 <= l['x0'] and l['x1'] <= px1 + 2 and ptop <= l['top'] <= pbottom]
     if len(bands) < 3 or not words:
         return []
     sizes = sorted(max(c['size'] for c in w['chars']) for w in words)
@@ -1134,6 +1188,32 @@ def icon_words(page, words, icon_text, marks_here, shapes_here, alone=False):
     return out
 
 
+def take_captions(chars, height, page_no):
+    """The characters of the pictures' captions the plan names on this page (--captions): each
+    caption is a run of words on one baseline, spaced as words are, whose text is the caption's.
+    Each one found is added to CAPTIONS_FOUND."""
+    words = make_words(chars, height)
+    rows = collections.defaultdict(list)
+    for w in words:
+        rows[round(w['baseline'], 1)].append(w)
+    taken = []
+    for text in CAPTIONS.get(page_no, []):
+        want = text.split()
+        for row in rows.values():
+            row.sort(key=lambda w: w['x0'])
+            for k in range(len(row) - len(want) + 1):
+                run = row[k:k + len(want)]
+                size = max(c['size'] for w in run for c in w['chars'])
+                if [w['text'] for w in run] == want and \
+                        all(b['x0'] - a['x1'] < 1.5 * size for a, b in zip(run, run[1:])):
+                    taken += [c for w in run for c in w['chars']]
+                    CAPTIONS_FOUND.add((page_no, text))
+                    break
+            if (page_no, text) in CAPTIONS_FOUND:
+                break
+    return taken
+
+
 def quote_sources(quote_chars, chars):
     """The characters of each pull quote's source: a quotation's speaker and story, set under it
     at its size in another face of the type (the story's title in bold italics), which can't be
@@ -1247,6 +1327,14 @@ def page_lines(page, page_no, icon_fonts=(), marks=None, shapes=None, regions=No
         aside_chars += quote_sources(aside_chars, chars)
         taken = {id(c) for c in aside_chars}
         chars = [c for c in chars if id(c) not in taken]
+    # A picture's caption, which the plan names (--captions), is taken out the same way: set by
+    # its picture, often across a gutter, it would join the lines beside it, and set in a
+    # heading's face it would start a section. Its lines follow the page's, marked `caption`
+    # (and `aside`, so that whatever passes over a pull quote passes over it too).
+    caption_chars = take_captions(chars, page.height, page_no) if CAPTIONS.get(page_no) else []
+    if caption_chars:
+        taken = {id(c) for c in caption_chars}
+        chars = [c for c in chars if id(c) not in taken]
     words = make_words(chars, page.height, page_no, drops)
     if icon_text:
         words += icon_words(page, words, icon_text, marks_here, shapes_here, icons_alone)
@@ -1358,6 +1446,11 @@ def page_lines(page, page_no, icon_fonts=(), marks=None, shapes=None, regions=No
             l['aside'] = True
             l['furniture'] = False
         out += asides
+    if caption_chars:
+        captions = order_lines(make_words(caption_chars, page.height), (), page_no, page.height)
+        for l in captions:
+            l.update(aside=True, caption=True, furniture=False)
+        out += captions
     out += tilted_lines(tilted, page_no, page.width, page.height)
     for i, box in enumerate(boxes):
         bw = [w for w in words if in_box.get(id(w)) == i]
@@ -1492,6 +1585,18 @@ def set_gutters(specs):
     return out
 
 
+def caption_specs(specs):
+    """--captions values -> {printed page: [caption text...]}: "4=Tide Lantern"; a page can be named
+    more than once."""
+    out = {}
+    for s in specs:
+        page, _, text = s.partition('=')
+        if not page.strip().isdigit() or not text.strip():
+            sys.exit(f'--captions {s}: write PAGE=TEXT, e.g. 4=Tide Lantern')
+        out.setdefault(int(page), []).append(text.strip())
+    return out
+
+
 def panel_specs(specs):
     """--panels values -> {printed page: [(x0, top, x1, bottom)...]}: "112=63,545,375,740"; a page
     can be named more than once."""
@@ -1511,10 +1616,13 @@ def panel_specs(specs):
 
 def read(pdf_path, first, last, offset, icon_fonts=(), boxes=False, icon_text=None, margin_lines=(),
          aside_fonts=(), icons_alone=False, replace_chars=None, not_boxes=(), usual_gutters=None, set_gutters=None,
-         band_pages=(), sheet_pages=(), one_column_boxes=(), panels=None):
+         band_pages=(), sheet_pages=(), one_column_boxes=(), panels=None, captions=None):
     CASE_FIXED.clear()
     PANELS.clear()
     PANELS.update(panels or {})
+    CAPTIONS.clear()
+    CAPTIONS.update(captions or {})
+    CAPTIONS_FOUND.clear()
     ONE_COLUMN_BOXES.clear()
     ONE_COLUMN_BOXES.update(one_column_boxes)
     BAND_PAGES.clear()
@@ -1599,6 +1707,8 @@ def read(pdf_path, first, last, offset, icon_fonts=(), boxes=False, icon_text=No
             'marks': marks, 'shapes': shapes,
             'regions': regions, 'image_notes': notes, 'drop_capitals': drops, 'case_fixed': dict(CASE_FIXED),
             'sheets': sheets,
+            'captions_not_found': [{'page': p, 'text': t} for p, ts in sorted(CAPTIONS.items()) for t in ts
+                                   if (p, t) not in CAPTIONS_FOUND],
             'chars_replaced': {f'{k}={REPLACE_CHARS[k]}': n for k, n in CHARS_REPLACED.items()},
             'unmapped_glyphs': [{'glyph': g, 'font': f, 'count': len(ps), 'first_page': ps[0]}
                                 for (g, f), ps in sorted(UNMAPPED.items())]}
@@ -1650,6 +1760,10 @@ def main(argv=None):
     ap.add_argument('--panels', nargs='*', default=[], metavar='PAGE=X0,TOP,X1,BOTTOM',
                     help='panels the PDF draws nothing to mark (a white panel on a white ground), by printed '
                          'page and place in points from the top left: read with --boxes like any other')
+    ap.add_argument('--captions', nargs='*', default=[], metavar='PAGE=TEXT',
+                    help='pictures\' captions, by printed page and text as printed ("4=Tide Lantern"): read on '
+                         'their own, after the page\'s lines, and carrying `caption`; one not found on its '
+                         'page is an error')
     ap.add_argument('--sheet-pages', nargs='*', default=[], metavar='PAGES',
                     help='printed pages, or ranges, that are filled-in forms (character sheets): their words go '
                          'to `sheets`, with position and font, and none to `lines`')
@@ -1680,7 +1794,10 @@ def main(argv=None):
                set_gutters(a.set_gutters),
                {p for r in a.band_pages for p in range(parse_pages(r)[0], parse_pages(r)[1] + 1)},
                {p for r in a.sheet_pages for p in range(parse_pages(r)[0], parse_pages(r)[1] + 1)}, a.one_column_boxes,
-               panel_specs(a.panels))
+               panel_specs(a.panels), caption_specs(a.captions))
+    if doc['captions_not_found']:
+        sys.exit('captions not found on their pages (--captions): ' +
+                 '; '.join(f'p{c["page"]} {c["text"]!r}' for c in doc['captions_not_found']))
     if doc['pages_without_text']:
         print('no text layer on printed pages ' + ', '.join(map(str, doc['pages_without_text'])) +
               ': look at the page images, and ask before running OCR', file=sys.stderr)
