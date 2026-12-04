@@ -19,6 +19,19 @@ The plan's `lists` names each one:
      "values": {"M/P/Soc": ["M", "P", "Soc", "M/P"]},
      "cells": [{"page": 302, "text": "DX or IQ", "column": "Attr", "why": "..."}]}
 
+`columns` names the header row's columns as printed, where a name takes several words ("Spell
+Name", "Time to cast"): the header's words must spell them out in order, and each name is one
+column. `page_column` names the column holding each row's page, where it isn't the last (Page
+first, a count after the prerequisites).
+`flush_right` names columns set flush with their header's right edge, where the column before runs
+in under that header (a count after long prerequisites): a word is the column's only when it is
+the row's last, ends at that edge and stands apart from the word before. `blank` names cells the
+page prints empty, {"page", "row" (the row's name), "column", "why"}, each checked against the
+page; any other empty cell refuses the list. `split` names words printed run on into the next
+cell's ("min.1"), {"page", "word", "into": [two parts], "why"}: each is split where it falls and
+said in `words_split`. A `blank` or `split` that matches nothing is an error.
+`from_start` (with a `name` and no `heading`) starts a list at the chapter's first line, for a
+list whose title the page prints apart, in a frame the plan's `boxes` leaves out.
 `values` gives what the list's key says a column holds: any other value is a misread, and refuses
 the list. `cells` places words the page prints as one cell though they reach over a neighbouring
 column's edge, where no one edge parts the columns for every row; one that matches no row is an
@@ -38,17 +51,18 @@ and writes nothing. The header printed again over each part is credited to the w
 """
 import re
 
-from entry_text import blocks_from_lines, fix_case, join_lines, plain, slugify, table_data
+from entry_text import blocks_from_lines, fix_case, join_lines, mark_paragraphs, plain, slugify, table_data
 from equipment_tables import aligned, cells_of
 
 PAGES = re.compile(r'^\d+(?:\s*,\s*\d+)*$')
 SET_IN = 3.0          # points: a line whose first word starts this far right of its column's cells carries on
 
 
-def place_cells(rows, grid, columns, cells_spec, used):
+def place_cells(rows, grid, columns, cells_spec, used, placed=None):
     """The plan's `cells`: words the page prints as one cell of a column though they reach over a
     neighbouring column's edge, where no one edge parts the columns for every row (a wide cell
-    centred under its header beside another): [{"page", "text", "column", "why"}]."""
+    centred under its header beside another): [{"page", "text", "column", "why"}]. Each cell
+    placed goes in `placed`, as (row id, column index)."""
     for r, g in zip(rows, grid):
         for n, c in enumerate(cells_spec):
             if c['page'] != r['page'] or c['column'] not in columns:
@@ -64,6 +78,8 @@ def place_cells(rows, grid, columns, cells_spec, used):
             g[columns.index(c['column'])] += words
             g[columns.index(c['column'])].sort(key=lambda w: w[1])
             used.add(n)
+            if placed is not None:
+                placed.add((id(r), columns.index(c['column'])))
 
 
 def split_run_on(grid, columns, report, where):
@@ -131,12 +147,106 @@ def header_seps(header, rows):
     return seps
 
 
-def read_part(header, over, rows, report, where, vocab, cells_spec=(), used=None):
-    """One part of a list (a half or a page) -> (columns, rows of cells, failures)."""
+def slash_joined(parts):
+    """A cell's lines, those after a line ending in a slash joined to it with no space."""
+    out = []
+    for p in parts:
+        if out and out[-1].endswith('/'):
+            out[-1] += p
+        else:
+            out.append(p)
+    return out
+
+
+def named_header(header, names):
+    """The header row with its words grouped into the plan's `columns` (names of several words,
+    "Time to cast", each one column), or (None, failure) when its words don't spell them out."""
+    words, merged, i = header.get('words') or [], [], 0
+    for name in names:
+        n = len(name.split())
+        got = ' '.join(w[0] for w in words[i:i + n])
+        if got != name:
+            return None, f'p{header["page"]}: the header {header["text"]!r} does not name the plan\'s column {name!r} ' \
+                         f'next (it has {got!r})'
+        merged.append([name, words[i][1], words[i + n - 1][2]])
+        i += n
+    if i < len(words):
+        return None, f'p{header["page"]}: the header {header["text"]!r} goes on past the plan\'s columns: ' + \
+                     ' '.join(w[0] for w in words[i:])
+    return dict(header, words=merged), None
+
+
+def split_glued(rows, spec, report, where, used):
+    """The plan's `split`: a word the page prints run on into the next cell's, no space between
+    ("min.1": one cell ends "min.", the next starts "1"), split into its parts where it falls:
+    [{"page", "word", "into": [first, second], "why"}]. Each split is in the report's
+    `words_split`. Returns the ids of the second parts: each starts a cell, whatever the gap."""
+    starts = set()
+    for n, s in enumerate(spec.get('split', [])):
+        if ''.join(s['into']) != s['word']:
+            continue
+        for r in rows:
+            if r['page'] != s['page']:
+                continue
+            for i, w in enumerate(r['words']):
+                if w[0] != s['word']:
+                    continue
+                cut = w[1] + (w[2] - w[1]) * len(s['into'][0]) / len(w[0])
+                second = [s['into'][1], cut, w[2]]
+                r['words'][i:i + 1] = [[s['into'][0], w[1], cut], second]
+                starts.add(id(second))
+                report.setdefault('words_split', []).append({'entry': where, 'word': s['word'], 'into': s['into'],
+                                                             'why': s.get('why', 'the plan splits it')})
+                used.add(n)
+                break
+    return starts
+
+
+def flush_right(header, rows, grid, columns, names, starts=frozenset()):
+    """The plan's `flush_right`: columns whose cells are set flush with their header's right edge (a
+    count under a wide header the cells before it run in under). A word there is the column's when
+    it is the row's last and ends at that edge, and either stands further than a word space from
+    the word before it (or was split from it by the plan: `starts`) or is a value the column holds
+    in rows where it does (a count set close after long prerequisites); any other goes back to the
+    column before."""
+    for name in names:
+        if name not in columns or columns.index(name) == 0 or len(header['words']) != len(columns):
+            continue
+        k = columns.index(name)
+        edge = header['words'][k][2]
+
+        def placed(r, w):
+            at = next((i for i, x in enumerate(r['words']) if x is w), None)
+            before = r['words'][at - 1] if at else None
+            flush = at == len(r['words']) - 1 and abs(w[2] - edge) <= 2.0
+            return flush, flush and (before is None or id(w) in starts or w[1] - before[2] > 0.4 * r.get('size', 8.0))
+
+        clear = {w[0] for r, g in zip(rows, grid) for w in g[k] if placed(r, w)[1]}
+        for r, g in zip(rows, grid):
+            keep = []
+            for w in g[k]:
+                flush, apart = placed(r, w)
+                (keep if apart or (flush and w[0] in clear) else g[k - 1]).append(w)
+            g[k] = keep
+            g[k - 1].sort(key=lambda x: x[1])
+
+
+def read_part(header, over, rows, report, where, vocab, spec=None, used=None):
+    """One part of a list (a half or a page) -> (columns, rows of cells, failures). The list's plan
+    may give its `columns` (header names of several words), `page_column` (the column holding each
+    row's page; the last, if not given), `flush_right`, `blank`, `split` and `cells`."""
     failures = []
-    used = set() if used is None else used
+    spec = spec or {}
+    used = {'cells': set(), 'blank': set(), 'split': set()} if used is None else used
+    page_column = spec.get('page_column')
     if not rows:
         return [], [], [f'p{header["page"]} {header.get("column")}: a header with no rows under it']
+    rows = [dict(r, words=[list(w) for w in r['words']]) for r in rows]     # (the layout's lines stay as read)
+    starts = split_glued(rows, spec, report, where, used['split'])
+    if spec.get('columns'):
+        header, failure = named_header(header, spec['columns'])
+        if failure:
+            return [], [], [failure]
     seps = header_seps(header, rows)
     names = cells_of(header, seps)
     tops = cells_of(over, seps) if over else [[] for _ in names]
@@ -144,8 +254,19 @@ def read_part(header, over, rows, report, where, vocab, cells_spec=(), used=None
     if any(not n for n in names):
         failures.append(f'p{header["page"]}: a column with no name in the header {header["text"]!r} ({columns})')
     grid = [cells_of(r, seps) for r in rows]
-    place_cells(rows, grid, columns, cells_spec, used)
+    flush_right(header, rows, grid, columns, spec.get('flush_right', []), starts)
+    placed = set()
+    place_cells(rows, grid, columns, spec.get('cells', []), used['cells'], placed)
     split_run_on(grid, columns, report, where)
+    # A cell's words are a word space apart: a wider gap inside one is a word of the next or last
+    # column taken into it (a wide cell centred under its header), unless the plan placed it.
+    for r, g in zip(rows, grid):
+        for k, ws in enumerate(g):
+            wide = [(a[0], b[0]) for a, b in zip(ws, ws[1:]) if b[1] - a[2] > 0.5 * r.get('size', 8.0)]
+            if wide and (id(r), k) not in placed:
+                failures.append(f'p{r["page"]}: column {columns[k]!r} holds {" ".join(w[0] for w in ws)!r}, with a gap '
+                                f'wider than a word space after {wide[0][0]!r}: a word of the next cell? (the '
+                                f'plan\'s `cells` places a wide cell)')
     first_left = min(r['words'][0][1] for r, g in zip(rows, grid) if g[0])
     out, parts, firsts = [], [], []
     for r, g in zip(rows, grid):
@@ -162,19 +283,37 @@ def read_part(header, over, rows, report, where, vocab, cells_spec=(), used=None
         firsts.append(g)
         parts.append([[' '.join(w[0] for w in ws)] if ws else [] for ws in g])
         out.append(None)
-    cells = [[join_lines(p, report, where, vocab) if p else '' for p in row] for row in parts]
+    # a cell carried on to the next line after a slash ("Oil/" over "Wax") joins it with no space
+    cells = [[join_lines(slash_joined(p), report, where, vocab) if p else '' for p in row] for row in parts]
     for k in range(len(seps) + 1):
         col = [g[k] for g in firsts if g[k]]
         off = aligned(col) if len(col) >= 3 else []
         if off:
             failures.append(f'p{header["page"]}: column {columns[k]!r} has cells that line up with no others: ' +
                             ', '.join(repr(' '.join(w[0] for w in col[i])) for i in off[:3]))
+    if page_column is not None and page_column not in columns:
+        return columns, cells, failures + [f'p{header["page"]}: plan page_column {page_column!r} is not one of {columns}']
+    pk = columns.index(page_column) if page_column is not None else len(columns) - 1
+    blank = spec.get('blank', [])
     for row in cells:
-        if any(not c for c in row):
-            failures.append(f'p{header["page"]}: the row {row[0]!r} has an empty cell (every cell prints a mark): '
-                            f'{dict(zip(columns, row))}')
-        if not PAGES.match(row[-1]):
-            failures.append(f'p{header["page"]}: the row {row[0]!r} ends {row[-1]!r}, not a page')
+        label = row[1] if pk == 0 and len(row) > 1 else row[0]
+        for k, c in enumerate(row):
+            if c:
+                continue
+            n = next((n for n, b in enumerate(blank) if b['page'] == header['page'] and b['row'] == label and
+                      b['column'] == columns[k]), None)
+            if n is not None:
+                used['blank'].add(n)
+                report.setdefault('blank_cells', []).append({'entry': where, 'page': header['page'], 'row': label,
+                                                             'column': columns[k], 'why': blank[n].get('why', '')})
+        if any(not c and not any(b['page'] == header['page'] and b['row'] == label and b['column'] == columns[k]
+                                 for b in blank) for k, c in enumerate(row)):
+            failures.append(f'p{header["page"]}: the row {label!r} has an empty cell (every cell prints a mark, but '
+                            f'those the plan\'s `blank` names): {dict(zip(columns, row))}')
+        if not PAGES.match(row[pk]):
+            failures.append(f'p{header["page"]}: the row {label!r} ' +
+                            (f'ends {row[pk]!r}' if pk == len(columns) - 1 else f'has {row[pk]!r} under {columns[pk]!r}') +
+                            ', not a page')
     return columns, cells, failures
 
 
@@ -201,12 +340,11 @@ def read_list(spec, lines, report, vocab, where):
             before.append(l)     # a subheading between parts is text of the list (it is never inside one)
         else:
             current['rows'].append(l)
-    failures, columns, cells, used = [], None, [], set()
+    failures, columns, cells, used = [], None, [], {'cells': set(), 'blank': set(), 'split': set()}
     if not parts:
         return before, [], [], [], [f'no header row starting {first!r}']
     for part in parts:
-        cols, rows, fails = read_part(part['header'], part['over'], part['rows'], report, where, vocab,
-                                      spec.get('cells', []), used)
+        cols, rows, fails = read_part(part['header'], part['over'], part['rows'], report, where, vocab, spec, used)
         failures += fails
         if columns is None:
             columns = cols
@@ -224,8 +362,18 @@ def read_list(spec, lines, report, vocab, where):
             failures.append(f'column {col!r} holds values the plan does not give it: ' +
                             ', '.join(f'{r[0]!r}: {r[k]!r}' for r in odd[:5]))
     for n, c in enumerate(spec.get('cells', [])):
-        if n not in used:
+        if n not in used['cells']:
             failures.append(f'plan cells: {c["text"]!r} on p{c["page"]} is in no row of the list')
+    for n, b in enumerate(spec.get('blank', [])):
+        if n not in used['blank']:
+            failures.append(f'plan blank: {b["row"]!r} on p{b["page"]} has no empty {b["column"]!r} cell')
+    for n, s in enumerate(spec.get('split', [])):
+        if n not in used['split']:
+            failures.append(f'plan split: {s["word"]!r} on p{s["page"]} is in no row of the list, or isn\'t '
+                            f'{"+".join(s.get("into", []))!r}')
+    for name in spec.get('flush_right', []):
+        if columns and name not in columns:
+            failures.append(f'plan flush_right: no column {name!r} in {columns}')
     return before, columns or [], cells, parts, failures
 
 
@@ -235,23 +383,44 @@ def take_lists(lines, plan, report, vocab, source, chapter):
     specs = plan.get('lists', [])
     starts = []
     for spec in specs:
-        i = next((k for k, l in enumerate(lines) if l['page'] == spec['page'] and l.get('heading') and
-                  fix_case(plain(l['text']).strip()).lower() == spec['heading'].lower()), None)
-        if i is None:
-            report['errors'].append(f'plan list {spec["heading"]!r}: no such heading on p{spec["page"]}')
+        if spec.get('from_start'):
+            # a list whose title the page prints apart (in a frame the plan leaves out): it starts
+            # at the chapter's first line, under a heading of its own name
+            i = 0 if lines else None
+            if spec.get('heading') or not spec.get('name') or (lines and lines[0]['page'] != spec['page']):
+                report['errors'].append(f'plan list {spec.get("name")!r}: a list `from_start` takes a `name`, no '
+                                        f'`heading`, and the `page` the chapter starts on')
+                i = None
+        else:
+            i = next((k for k, l in enumerate(lines) if l['page'] == spec['page'] and l.get('heading') and
+                      fix_case(plain(l['text']).strip()).lower() == spec['heading'].lower()), None)
+            if i is None:
+                report['errors'].append(f'plan list {spec["heading"]!r}: no such heading on p{spec["page"]}')
         starts.append(i)
     found = sorted((i, s) for i, s in zip(starts, specs) if i is not None)
     taken, entries = set(), []
     for n, (i, spec) in enumerate(found):
         end = found[n + 1][0] if n + 1 < len(found) else len(lines)
-        own = [l for l in lines[i:end] if not l.get('furniture') and not l.get('aside')]
+        # (a frame the plan's `boxes` leaves out, the title's, is left for it to leave out)
+        own = [l for l in lines[i:end] if not l.get('furniture') and not l.get('aside') and
+               not plan.get('boxes', {}).get(l.get('box') or '', {}).get('leave_out')]
+        taken |= {id(l) for l in own}
+        if spec.get('from_start'):
+            own = [{'page': spec['page'], 'text': spec['name'], 'heading': 2}] + own
         name = spec.get('name') or fix_case(plain(own[0]['text']).strip())
         where = f'tables/{slugify(name)}'
         before, columns, cells, parts, failures = read_list(spec, own, report, vocab, where)
+        # A list's key is set larger than its rows, which are most of the pages, so the layout takes
+        # its size for a heading's; a key line not wholly bold is text (a subheading in a list, its
+        # Notes heading, is bold).
+        before = [dict(l, heading=None) if l.get('heading') and not all(s['bold'] for s in l['spans']) else l
+                  for l in before]
+        if plan.get('indent', True):
+            # the key's paragraphs, as the chapter's text is marked (after the lists are taken out)
+            mark_paragraphs(before, set(plan.get('run_on_labels', [])))
         note = {'entry': where, 'page': spec['page'], 'columns': columns, 'rows': len(cells), 'parts': len(parts),
                 'failures': failures}
         report.setdefault('lists', []).append(note)
-        taken |= {id(l) for l in own}
         if failures:
             report['errors'].append(f'{where} (p{spec["page"]}): the list was not read: ' + '; '.join(failures[:5]) +
                                     (f' (and {len(failures) - 5} more)' if len(failures) > 5 else ''))

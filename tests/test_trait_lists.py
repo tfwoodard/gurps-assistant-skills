@@ -105,5 +105,97 @@ class TraitListsTest(unittest.TestCase):
         self.assertTrue(any("the row 'Flax' ends 'twenty', not a page" in e for e in report['errors']), report['errors'])
 
 
+EDGE = 380 + 0.5 * 9.5 * 11          # the right edge of the header "Needs Count", set at x 380
+
+
+def flush(text):
+    return (EDGE - 0.5 * 9.5 * len(text), text)
+
+
+def page_first_chapter():
+    """A lamp list whose title is in a frame (read after the page's text), its key in two indented
+    paragraphs, then a table: the page first, header names of two words, and a count set flush
+    right under a wide header that the needs before it run in under."""
+    row = lambda y, *cells: at(line(y, list(cells)), 'full')
+    # the key set larger than the rows, so the layout takes it for a heading's size (not bold)
+    ls = [at(line(60.0, [(72, 'Burn Time is how long one filling of')]), 'full', heading=4),
+          at(line(71.0, [(60, 'oil lasts.')]), 'full', heading=4),
+          at(line(82.0, [(72, 'Needs are what a keeper carries.')]), 'full', heading=4),
+          at(line(93.0, [(60, 'The count is how many needs.')]), 'full', heading=4),
+          at(line(110.0, [(60, 'Page'), (90, 'Lamp Name'), (200, 'Burn Time'), (280, 'Needs'), (380, 'Needs Count')]),
+             'full', heading=5),
+          row(121.0, (60, '12'), (90, 'Tide Lamp'), (200, '2 hr.'), (280, 'Wick and Glass Chimney'), flush('3')),
+          row(132.0, (60, '13'), (90, 'Harbour Lamp'), (200, '4 hr.'), (280, 'Oil Flask and Spare Wick Boxes'), flush('12')),
+          row(143.0, (60, '14'), (90, 'Reed Lamp'), (200, '1 hr.'), (280, 'Wick'), flush('12')),
+          # needs running on to the edge, the count printed against them with no space
+          row(154.0, (60, '15'), (90, 'Moon Lamp'), (200, '3 hr.'), (280, 'Flint, Steels, Wick and Glass#12')),
+          row(165.0, (60, '16'), (90, 'Storm Lantern'), (200, '6 hr.'), (280, 'Wick')),
+          row(176.0, (60, '17'), (90, 'Signal Lamp'), (200, '2 hr.'), (280, 'Oil Flask'), flush('5')),
+          row(187.0, (60, '18'), (90, 'Ferry Lamp'), (200, '5 hr.'), (280, 'Oil/'), flush('2')),
+          row(198.0, (280, 'Wax'))]                                       # a cell broken after a slash
+    title = at(line(30.0, [(200, 'LAMP LIST')]), 'full', heading=1)
+    title['box'] = '10.1'
+    return {'lines': ls + [title], 'regions': [{'id': '10.1', 'kind': 'box', 'page': 10, 'bbox': [50, 15, 540, 40]}]}
+
+
+PAGE_FIRST = {'source': 'ML', 'chapter': 'lamp-list', 'name_size': 14.0, 'cost_size': 11.0, 'icons': [],
+              'boxes': {'10.1': {'leave_out': 'the title, printed in a frame'}},
+              'lists': [{'from_start': True, 'page': 10, 'header_starts': 'Page', 'name': 'Lamp List',
+                         'columns': ['Page', 'Lamp Name', 'Burn Time', 'Needs', 'Needs Count'], 'page_column': 'Page',
+                         'flush_right': ['Needs Count'],
+                         'blank': [{'page': 10, 'row': 'Storm Lantern', 'column': 'Needs Count', 'why': 'printed blank'}],
+                         'split': [{'page': 10, 'word': 'Glass#12', 'into': ['Glass#', '12'], 'why': 'no space'}]}]}
+
+
+class PageFirstListTest(unittest.TestCase):
+    def test_a_list_with_its_page_first_and_a_count_set_flush_right(self):
+        entries, report = convert(PAGE_FIRST, page_first_chapter())
+        self.assertEqual(report['errors'], [])
+        self.assertEqual([(c, e['slug']) for c, e in entries], [('tables', 'lamp-list')])
+        e = entries[0][1]
+        self.assertEqual((e['name'], e['page'], e['fields']), ('Lamp List', 10, {}))
+        self.assertEqual([b['text'] for b in e['content'] if b['type'] == 'paragraph'],
+                         ['Burn Time is how long one filling of oil lasts.',
+                          'Needs are what a keeper carries. The count is how many needs.'])
+        table = e['content'][-1]
+        self.assertEqual(table['columns'], ['Page', 'Lamp Name', 'Burn Time', 'Needs', 'Needs Count'])
+        self.assertEqual(table['rows'], [['12', 'Tide Lamp', '2 hr.', 'Wick and Glass Chimney', '3'],
+                                         ['13', 'Harbour Lamp', '4 hr.', 'Oil Flask and Spare Wick Boxes', '12'],
+                                         ['14', 'Reed Lamp', '1 hr.', 'Wick', '12'],
+                                         ['15', 'Moon Lamp', '3 hr.', 'Flint, Steels, Wick and Glass#', '12'],
+                                         ['16', 'Storm Lantern', '6 hr.', 'Wick', ''],
+                                         ['17', 'Signal Lamp', '2 hr.', 'Oil Flask', '5'],
+                                         ['18', 'Ferry Lamp', '5 hr.', 'Oil/Wax', '2']])
+        self.assertEqual([s['into'] for s in report['words_split']], [['Glass#', '12']])
+        self.assertEqual([(b['row'], b['column']) for b in report['blank_cells']], [('Storm Lantern', 'Needs Count')])
+        self.assertEqual([x['why'] for x in report['left_out']], ['the title, printed in a frame'])
+
+    def test_an_empty_cell_the_plan_does_not_name_or_a_header_that_is_not_the_plans_refuses_the_list(self):
+        plan = json.loads(json.dumps(PAGE_FIRST))
+        plan['lists'][0]['blank'] = []
+        plan['lists'][0]['split'][0]['page'] = 11
+        entries, report = convert(plan, page_first_chapter())
+        self.assertEqual(entries, [])
+        self.assertTrue(any("the row 'Storm Lantern' has an empty cell" in e for e in report['errors']), report['errors'])
+        self.assertTrue(any("plan split: 'Glass#12' on p11" in e for e in report['errors']), report['errors'])
+        # a burn time set wide, its first word well left of the rest: a gap no cell holds
+        doc = page_first_chapter()
+        tide = doc['lines'][5]
+        tide['words'][3][1:] = [185.0, 189.75]
+        entries, report = convert(PAGE_FIRST, doc)
+        self.assertEqual(entries, [])
+        self.assertTrue(any("column 'Burn Time' holds '2 hr.', with a gap wider than a word space after '2'" in e
+                            for e in report['errors']), report['errors'])
+        plan = json.loads(json.dumps(PAGE_FIRST))
+        plan['lists'][0]['cells'] = [{'page': 10, 'text': '2 hr.', 'column': 'Burn Time', 'why': 'set wide'}]
+        entries, report = convert(plan, doc)
+        self.assertEqual(report['errors'], [])
+        plan = json.loads(json.dumps(PAGE_FIRST))
+        plan['lists'][0]['columns'][1] = 'Lamp'
+        entries, report = convert(plan, page_first_chapter())
+        self.assertTrue(any("does not name the plan's column 'Burn Time' next (it has 'Name Burn')" in e
+                            for e in report['errors']), report['errors'])
+
+
 if __name__ == '__main__':
     unittest.main()

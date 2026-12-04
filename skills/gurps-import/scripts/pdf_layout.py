@@ -711,8 +711,27 @@ def table_rows(page, words, boxes):
         line = 1.2 * sizes[len(sizes) // 2]
         top = min(b['top'] for b in stack) - (b_w := max(b.get('linewidth') or 0 for b in stack)) - 4 * line
         bottom = max(b['bottom'] for b in stack) + b_w + line
-        out |= {id(w) for w in words if x0 - 2 <= (w['x0'] + w['x1']) / 2 <= x1 + 2 and top <= w['baseline'] <= bottom}
-        regions.append((x0, x1, bottom, line, max(b['bottom'] for b in stack) + b_w / 2))
+        inside = [w for w in words if x0 - 2 <= (w['x0'] + w['x1']) / 2 <= x1 + 2]
+        took = {id(w) for w in inside if top <= w['baseline'] <= bottom}
+        # rows under the last stroke left untinted (a table tinted in bands of rows, ending on an
+        # untinted one): lines after it at the rows' spacing, each set in four cells or more (three
+        # wide gaps: notes in two or three columns of their own show fewer), above the foot margin,
+        # are rows too. The first that isn't (a note under the table) ends them.
+        under = collections.defaultdict(list)
+        for w in inside:
+            if w['baseline'] > bottom:
+                under[round(w['baseline'], 1)].append(w)
+        prev = max((w['baseline'] for w in inside if id(w) in took), default=bottom)
+        for b in sorted(under):
+            ws = sorted(under[b], key=lambda w: w['x0'])
+            gaps = sum(1 for a, c in zip(ws, ws[1:]) if c['x0'] - a['x1'] >= 0.8 * word_size(a))
+            if b - prev > 1.5 * line or gaps < 3 or max(w['bottom'] for w in ws) > page.height * (1 - MARGIN_BOTTOM):
+                break
+            took |= {id(w) for w in under[b]}
+            prev = bottom = b
+        out |= took
+        regions.append((x0, x1, bottom, line, max(b['bottom'] for b in stack) + b_w / 2,
+                        min(b['top'] for b in stack) - b_w / 2))
     return out, regions
 
 
@@ -737,22 +756,61 @@ def below_the_rows(words, regions, gutters, taken):
     for w in words:
         if id(w) in taken:
             rows[round(w['baseline'])].append(w)
-    edges = [float('-inf')] + list(gutters) + [float('inf')]
-
-    def prose(ws):
-        if any(across(ws, g) for g in gutters):
-            return False
-        for i in range(len(edges) - 1):
-            part = sorted((w for w in ws if edges[i] <= (w['x0'] + w['x1']) / 2 < edges[i + 1]), key=lambda w: w['x0'])
-            if any(b['x0'] - a['x1'] >= 0.8 * word_size(a) for a, b in zip(part, part[1:])):
-                return False
-        return True
-
-    for x0, x1, bottom, line, last in regions:
+    for x0, x1, bottom, line, last, _ in regions:
         for b in sorted((b for b in rows if last < b <= bottom), reverse=True):
-            if not prose(rows[b]):
+            if not reads_as_columns(rows[b], gutters):
                 break
             out |= {id(w) for w in rows[b]}
+    return out
+
+
+def reads_as_columns(ws, gutters):
+    """True when one baseline's words read as the page's columns, not as a table's row: they run
+    across none of its gutters, and in each column they are a word space apart (a row's cells
+    are set further apart)."""
+    if any(across(ws, g) for g in gutters):
+        return False
+    edges = [float('-inf')] + list(gutters) + [float('inf')]
+    for i in range(len(edges) - 1):
+        part = sorted((w for w in ws if edges[i] <= (w['x0'] + w['x1']) / 2 < edges[i + 1]), key=lambda w: w['x0'])
+        if any(b['x0'] - a['x1'] >= 0.8 * word_size(a) for a, b in zip(part, part[1:])):
+            return False
+    return True
+
+
+def above_the_rows(words, regions, gutters, taken):
+    """Of the words `table_rows` took, those on the lines over a table's first stroke that are the
+    end of a column running down to the table, not its title or header: from the top down, each
+    line that reads as the page's columns, not all bold, in the size of a column's line just
+    above it (one `table_rows` didn't take, or one given back already), a line's space above or
+    less. A title or header line stops the search."""
+    out = set()
+    if not gutters:
+        return out
+    rows = collections.defaultdict(list)
+    for w in words:
+        if id(w) in taken:
+            rows[round(w['baseline'])].append(w)
+    edges = [float('-inf')] + list(gutters) + [float('inf')]
+
+    def column(w):
+        return next(i for i in range(len(edges) - 1) if edges[i] <= (w['x0'] + w['x1']) / 2 < edges[i + 1])
+
+    def size(w):
+        return round(max(c['size'] for c in w['chars']), 1)
+
+    for x0, x1, bottom, line, last, first in regions:
+        above = [w for w in words if id(w) not in taken or id(w) in out]
+        for b in sorted(b for b in rows if b < first):
+            ws = rows[b]
+            if not reads_as_columns(ws, gutters) or all(BOLD.search(w['chars'][0].get('fontname', '')) for w in ws):
+                break
+            led = all(any(column(v) == column(w) and size(v) == size(w) and 0 < b - v['baseline'] <= 1.6 * line
+                          for v in above) for w in ws)
+            if not led:
+                break
+            out |= {id(w) for w in ws}
+            above += ws
     return out
 
 
@@ -764,7 +822,7 @@ def under_tables(words, regions, taken):
         if id(w) not in taken:
             rows[round(w['baseline'])].append(w)
     runs = []
-    for x0, x1, bottom, line, _ in regions:
+    for x0, x1, bottom, line, _, _ in regions:
         run, last = [], bottom
         for b, ws in sorted(rows.items()):
             if b <= bottom - line:
@@ -787,7 +845,7 @@ def table_notes(words, regions, gutters, taken):
     columns starting. Returns [(words, gutters)], one per table that has notes, for
     `order_lines`' blocks: the notes may be set in columns of their own, which their words show."""
     out = []
-    for (x0, x1, _, _, _), run in zip(regions, under_tables(words, regions, taken)):
+    for (x0, x1, *_), run in zip(regions, under_tables(words, regions, taken)):
         # (a page of tables shows no gutters: whatever lies under a table is its notes)
         crosses = [not gutters or any(across(ws, g) for g in gutters) for _, ws in run]
         ws_in = []
@@ -814,7 +872,7 @@ def panel_notes(page, box, words):
     b_w = max(b.get('linewidth') or 0 for b in bands)
     x0, x1 = min(b['x0'] for b in bands), max(b['x1'] for b in bands)
     last = max(b['bottom'] for b in bands) + b_w / 2
-    region = [(x0, x1, last + b_w / 2 + line, line, last)]
+    region = [(x0, x1, last + b_w / 2 + line, line, last, min(b['top'] for b in bands) - b_w / 2)]
     taken = {id(w) for w in words if w['baseline'] <= region[0][2]}
     below = [w for w in words if w['baseline'] > last]
     taken -= below_the_rows(words, region, find_gutters(below, x1 - x0, x0, three=False) if below else [], taken)
@@ -1255,7 +1313,8 @@ def page_lines(page, page_no, icon_fonts=(), marks=None, shapes=None, regions=No
             gutters = list(usual)
             if used_usual is not None:
                 used_usual.append(True)
-    full_rows = full_rows - below_the_rows(body, table_regions, gutters, full_rows)
+    full_rows = full_rows - below_the_rows(body, table_regions, gutters, full_rows) - \
+        above_the_rows(body, table_regions, gutters, full_rows)
     notes_under = table_notes(body, table_regions, gutters, full_rows)
     # A panel set across the page parts its text into bands, above and below it, and a band can
     # be set in more columns than the rest of the page (three over a panel, two under it). A band
