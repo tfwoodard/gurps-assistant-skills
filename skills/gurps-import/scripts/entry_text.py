@@ -85,8 +85,11 @@ def fix_case(text):
             w = w[:k] + w[k:k + 1].upper() + w[k + 1:]
             if all_caps:
                 # each part of a word set in capitals and joined by a hyphen or a slash:
-                # "META-TRAITS" -> "Meta-Traits", "LAMP/WICK" -> "Lamp/Wick"
-                w = re.sub(r'([-/])([a-z])', lambda m: m.group(1) + m.group(2).upper(), w)
+                # "META-TRAITS" -> "Meta-Traits", "LAMP/WICK" -> "Lamp/Wick"; but a small word
+                # between hyphens stays small: "SHIP-TO-SHORE" -> "Ship-to-Shore"
+                w = re.sub(r'([-/])([a-z]+)(?=([-/]?))',
+                           lambda m: m.group(1) + (m.group(2) if m.group(2) in SMALL_WORDS and m.group(3) == '-'
+                                                   else m.group(2)[:1].upper() + m.group(2)[1:]), w)
             out.append(w)
     return ' '.join(out)
 
@@ -1053,7 +1056,13 @@ def read_grouped_table(header, rows, empty=(), fold=None, notes=None):
         # (a group's heading parts the rows: a line under it starts a row of its own)
         # A line with nothing but its first column, set in from that column's edge under a row,
         # carries on the row's name, its cells on the row's first line ("Superior" / "  Balance").
-        if merged and (not r[0] and any(r[1:]) or name_only(r) and r[0][0][1] - left >= 0.5 * size) and \
+        # So does a line whose first cell reads on from the row's name in brackets ("Hand Net" /
+        # "(Weighted)"), leaving blank only cells the row has filled: the name runs on beside the rest of
+        # a long cell, and the row's last cells end on its first line. (A small letter is not enough:
+        # "etc." under a table's last row is a row of its own.)
+        reads_on_name = bool(merged) and bool(r[0]) and not all(r) and bool(re.match(r'[(\[]', r[0][0][0])) and \
+            all(merged[-1][0][c] for c in range(ncols) if not r[c])
+        if merged and (not r[0] and any(r[1:]) or name_only(r) and r[0][0][1] - left >= 0.5 * size or reads_on_name) and \
                 not any(starts[-1] < n <= s for n, _ in group_lines):
             for c in range(ncols):
                 merged[-1][0][c] = merged[-1][0][c] + r[c]

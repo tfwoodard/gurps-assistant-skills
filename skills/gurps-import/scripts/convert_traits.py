@@ -46,7 +46,8 @@ frame). A box's `in_text` reads its lines with the page's (a spell on a panel of
 college's). `blank_cells` gives, by entry, the [row, column] cells its table prints blank.
 `rename` gives a
 trait another name than the one printed, where two different things in one category share one
-(layout §4); the printed name stays in the entry's `fields.printed_name`. Where the book prints one
+(layout §4); the printed name stays in the entry's `fields.printed_name`. Its `size` picks one of two
+of a name on one page by the size it is set in (a family of styles over a style of its name). Where the book prints one
 trait twice in a chapter, the second gets a `slug` and a `relation` there instead of a new name:
 {"page": 165, "name": "Minor Addiction", "section": "Physical Quirks", "slug": "minor-addiction-physical",
  "relation": {"role": "reprint-of", "to": "disadvantages/minor-addiction"}}. `leave_out_lines` are
@@ -96,10 +97,12 @@ can also say:
   * `"name_size"` for the size its traits' names are set in, when it is not the chapter's;
   * `"members": {"name_size": 11.0}` for a list whose traits may sit in groups: a name with no cost
     line, over traits set at this smaller size, each with its cost line (set in the same size, the
-    two read as one heading). The group is an entry of its own (`group: true`, no cost), each of its
+    two read as one heading; or under it at the list's cost size). The group is an entry of its own (`group: true`, no cost), each of its
     traits `adds-to` it and is read under it, up to the next name at the list's own size; the
     report's `trait_groups` lists them. A trait with a cost can hold such traits too (its examples:
-    an Anti-Talent over the Anti-Talents it gives): they add to it;
+    an Anti-Talent over the Anti-Talents it gives): they add to it. In a list whose traits print no
+    cost (`no_cost_line`), a name alone at this size is such a trait, and a name at the list's
+    size over them is their group (Boat Knacks over the knacks of a crew);
   * `"pointers": true` for a list that names a trait again where the alphabet puts it, over a single
     "See ..." line and no cost: the line is its `see`. A pointer whose write-up has its name in the
     chapter (a group's trait) takes the slug `<slug>-list` and `adds-to` the write-up; the report's
@@ -252,7 +255,8 @@ def convert_chapter(layout, plan, taken=None, words=None, dictionary=None, skill
     lines = [l for l in layout['lines'] if not l.get('furniture')]
     for l in lines:
         if l.get('aside'):
-            report['left_out'].append({'page': l['page'], 'text': l['text'], 'why': 'pull quote'})
+            report['left_out'].append({'page': l['page'], 'text': l['text'],
+                                       'why': "a picture's caption" if l.get('caption') else 'pull quote'})
     lines = [l for l in lines if not l.get('aside')]
     for spec in plan.get('leave_out_lines', []):
         hit = [l for l in lines if l['page'] == spec['page'] and l['text'].strip() == spec['text']]
@@ -416,6 +420,46 @@ def convert_chapter(layout, plan, taken=None, words=None, dictionary=None, skill
                 dict(plan.get('rules_fields', {}), **plan['intro'].get('fields', {})), stray, 1, 1e9)
         elif stray:
             report['errors'].append(f'p{stray[0]["page"]}: text before the chapter\'s first heading: {stray[0]["text"][:60]!r}')
+    # A panel holding traits of a list (a family of styles on a panel of its own: its title over
+    # styles set smaller than the page's, or a single one with no title): the plan's box `traits`
+    # names the section whose list it is (`from`) and the size its names are set in. It is read as
+    # a section of its own, after the page's, under its title, or under the `name` the plan gives
+    # a panel with none (the trait it belongs with).
+    for bid, bp in sorted(box_plans.items()):
+        as_list = bp.get('traits')
+        if not as_list:
+            continue
+        bl = [l for l in lines if l.get('box') == bid]
+        src = next((s for s in plan.get('sections', []) if s['heading'].lower() == as_list.get('from', '').lower()), None)
+        if not bl or src is None or 'name_size' not in as_list:
+            report['errors'].append(f'plan boxes: {bid} ' + (
+                'has no lines' if not bl else 'gives no name_size for its traits' if src else
+                f'reads as the list of section {as_list.get("from")!r}, which the plan does not name'))
+            continue
+        for l in bl:
+            l.pop('box')
+            l.pop('table', None)
+        bruns = group_headings(bl, lambda l: bool(l.get('heading')))
+        spec_traits = {k: v for k, v in src['traits'].items() if k != 'members'}
+        spec_traits['name_size'] = as_list['name_size']
+        if bruns[0][0] == 'heading' and bruns[0][1][0]['size'] > as_list['name_size'] + 0.3:
+            head_, inner_ = bruns[0][1], bruns[1:]
+        elif as_list.get('name'):
+            first_ = bl[0]
+            head_ = [dict(first_, text=as_list['name'], heading=first_.get('heading', 3), size=as_list['name_size'] + 4,
+                          words=[], synthetic=True, spans=[{'text': as_list['name'], 'size': as_list['name_size'] + 4,
+                                                            'bold': True, 'italic': False}])]
+            inner_ = bruns
+        else:
+            report['errors'].append(f'plan boxes: {bid} has no title over its traits: give the section a `name`')
+            continue
+        head_ = [dict(l, box_list=bid) for l in head_]
+        title_ = heading_text(head_)
+        trait_sections[(head_[0]['page'], title_.lower())] = {'heading': title_, 'page': head_[0]['page'],
+                                                              'traits': spec_traits}
+        section_at.append(len(runs))
+        runs += [('heading', head_)] + inner_
+        report.setdefault('boxes_as_lists', []).append({'box': bid, 'list': src['heading'], 'section': title_})
     parents = {}           # heading size -> the heading now open at that size
     for n, i in enumerate(section_at):
         head = runs[i][1]
@@ -460,6 +504,12 @@ def convert_chapter(layout, plan, taken=None, words=None, dictionary=None, skill
             elif members and near(run[0]['size'], members['name_size']):
                 # its name and its cost line are set in one size, so they read as one heading
                 c = next((i for i, l in enumerate(run) if i and COST_LIKE.match(l['text'].strip())), None)
+                if c is None and t.get('no_cost_line') and len(run) == 1:
+                    c = 1                         # a list whose traits print no cost: the name alone
+                elif c is None and j + 1 < len(inner) and inner[j + 1][0] == 'heading' and \
+                        near(inner[j + 1][1][0]['size'], cost_size) and \
+                        COST_LIKE.match(inner[j + 1][1][0]['text'].strip()):
+                    c = len(run)                  # its cost under it, at the list's cost size
                 if c is not None:
                     starts.append(j)
                     member_at[j] = c
@@ -479,8 +529,9 @@ def convert_chapter(layout, plan, taken=None, words=None, dictionary=None, skill
                     intro += [l for _, run in inner[k_:stop] for l in run]
                     break
         if intro:
-            add('rules', title, head[0], parent, dict(plan.get('rules_fields', {})), intro, level, size)
-        else:
+            add('rules', title, head[0], parent, dict(plan.get('rules_fields', {}), **({'box': True} if
+                head[0].get('box_list') else {})), intro, level, size)
+        elif not head[0].get('synthetic'):          # (a name the plan gave a panel is no printed heading)
             report['left_out'].append({'page': head[0]['page'], 'text': title_printed,
                                        'why': 'a heading with nothing under it but other entries'})
         for m, j in enumerate(starts):
@@ -493,6 +544,8 @@ def convert_chapter(layout, plan, taken=None, words=None, dictionary=None, skill
             # as printed, an asterisk after it too (plain() would take that for a mark of emphasis)
             printed = ' '.join(l['text'].strip() for l in name_run)
             name, types, tail = split_name(printed, icons)
+            if name and len(re.sub(r'[^A-Za-z]', '', name)) >= 4 and re.sub(r'[^A-Za-z]', '', name).isupper():
+                name = fix_case(name)             # a name set in capitals (small capitals): as a heading's
             page = name_run[0]['page']
             if name is None:
                 report['errors'].append(f'p{page}: {printed!r}: words after the type icons; if this is not a '
@@ -508,6 +561,8 @@ def convert_chapter(layout, plan, taken=None, words=None, dictionary=None, skill
                 bare = bare[:-len(mk)].rstrip()
             as_printed, name = name, bare
             printed_name, key = name, rename_key(page, name, title)
+            if key and renames[key].get('size') and not near(name_run[0]['size'], renames[key]['size']):
+                key = None                        # the rename names the other of a name (a group's, set larger)
             again = {}
             if key:
                 renamed.add(key)
@@ -542,6 +597,8 @@ def convert_chapter(layout, plan, taken=None, words=None, dictionary=None, skill
                     report['errors'].append(f'p{page}: {name!r} has no text')
                     continue
                 cost = None
+                if members and j not in member_at and m + 1 < len(starts) and starts[m + 1] in member_at:
+                    fields['group'] = True        # a name over traits set smaller: their group
             elif not cost_lines and t.get('pointers') and see_only(rest):
                 # a name over a single "See ..." line: a pointer to a write-up elsewhere
                 cost = None
@@ -594,7 +651,9 @@ def convert_chapter(layout, plan, taken=None, words=None, dictionary=None, skill
                     # what the book's asterisk after a cost means in this list, as a field of its
                     # own (for disadvantages: the trait takes a self-control number)
                     fields[t['starred']] = cost.endswith('*')
-            fields.update(t.get('fields', {}))
+            # (the list's cost for each trait is no group's: a group is no trait to buy)
+            fields.update({k: v for k, v in t.get('fields', {}).items()
+                           if not (fields.get('group') and k in ('cost', 'leveled'))})
             category = t['category']
             if category == 'by-cost':
                 # A section of advantages and disadvantages together: a cost printed with a minus

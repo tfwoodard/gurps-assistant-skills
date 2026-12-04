@@ -121,6 +121,118 @@ class TraitGroupsTest(unittest.TestCase):
         self.assertTrue(any('leave_out_areas: no line on p11' in e for e in report['errors']))
 
 
+def knacks():
+    """A list of knacks that print no cost (each costs a point): one alone, then a name over
+    knacks set smaller, each a name alone over its text, then another at the list's own size."""
+    p = Page()
+    p.line('KNACKS', size=20.0, heading=2, bold=True)
+    p.para('Each knack costs 1 point.')
+    p.name('Net Knack')
+    p.para('You mend nets by feel.')
+    p.name('Boat Knacks')
+    p.para('Knacks for a boat crew.')
+    p.line('Oar Rhythm', size=11.0, heading=4, bold=True)
+    p.para('You row all night.')
+    p.line('Sail Feel*', size=11.0, heading=4, bold=True)
+    p.para('You sense the wind turn.')
+    p.name('Shell Ear')
+    p.para('You hear the tide in a shell.')
+    return {'lines': p.lines, 'regions': []}
+
+
+class KnackGroupTest(unittest.TestCase):
+    def test_in_a_list_with_no_cost_lines_a_name_alone_at_the_smaller_size_is_a_groups_trait(self):
+        plan = {'source': 'ML', 'chapter': 'ch1', 'name_size': 14.0, 'cost_size': 11.0, 'icons': [],
+                'sections': [{'heading': 'Knacks', 'page': 10,
+                              'traits': {'category': 'advantages', 'kind': 'perk', 'no_cost_line': True,
+                                         'marks': {'*': 'odd'}, 'members': {'name_size': 11.0},
+                                         'fields': {'cost': '1 point', 'leveled': False}}}]}
+        entries, report = convert_traits.convert_chapter(knacks(), plan)
+        by = {f'{c}/{e["slug"]}': e for c, e in entries}
+        self.assertEqual(report['errors'], [])
+        self.assertEqual(sorted(by), ['advantages/boat-knacks', 'advantages/net-knack', 'advantages/oar-rhythm',
+                                      'advantages/sail-feel', 'advantages/shell-ear', 'rules/knacks'])
+        self.assertEqual(by['advantages/boat-knacks']['fields'], {'kind': 'perk', 'odd': False, 'group': True})
+        oar = by['advantages/oar-rhythm']
+        self.assertEqual((oar['section'], oar['fields']['cost'], oar['relations']),
+                         ('Boat Knacks', '1 point', [{'role': 'adds-to', 'to': 'advantages/boat-knacks'}]))
+        self.assertEqual(oar['content'][0]['text'], 'You row all night.')
+        self.assertTrue(by['advantages/sail-feel']['fields']['odd'])
+        shell = by['advantages/shell-ear']
+        self.assertEqual((shell['section'], shell.get('relations')), ('Knacks', None))
+        self.assertEqual(report['trait_groups'], [{'group': 'advantages/boat-knacks', 'page': 10,
+                                                   'members': ['Oar Rhythm', 'Sail Feel']}])
+
+
+def styles():
+    """A list of fighting styles named at 20 points, each over its points at 11: one alone (in
+    capitals); a family with no points over its styles named at 14, each over its points at 11 (the
+    first of the family's name); then two panels of styles named at 14: one under a title at 18,
+    one with no title."""
+    p = Page()
+    p.line('STYLES', size=36.0, heading=1, bold=True)
+    p.para('Every style, in order.')
+    p.line('OAR DANCE', size=20.0, heading=2, bold=True)
+    p.cost('2 points')
+    p.para('Fighting with an oar.')
+    p.line('NET FIGHTING', size=20.0, heading=2, bold=True)
+    p.para('Styles of the net.')
+    p.line('Net Fighting', size=14.0, heading=3, bold=True)
+    p.cost('3 points')
+    p.para('The net alone.')
+    p.line('Harbor Net', size=14.0, heading=3, bold=True)
+    p.cost('2 points')
+    p.para('The net and a hook.')
+    p.at(box='10.1', y=500.0)
+    p.line('Boat Styles', size=18.0, heading=2, bold=True)
+    p.line('Skiff Rowing', size=14.0, heading=3, bold=True)
+    p.cost('1 point')
+    p.para('Rowing as a fight.')
+    p.at(box='10.2', y=600.0)
+    p.line('Raft Poling', size=14.0, heading=3, bold=True)
+    p.cost('2 points')
+    p.para('A pole on a raft.')
+    return {'lines': p.lines, 'regions': [{'id': '10.1', 'kind': 'box', 'page': 10, 'bbox': [50, 480, 400, 560]},
+                                          {'id': '10.2', 'kind': 'box', 'page': 10, 'bbox': [50, 580, 400, 660]}]}
+
+
+class StyleListTest(unittest.TestCase):
+    def test_families_with_points_under_their_styles_panels_of_styles_and_a_rename_by_size(self):
+        plan = {'source': 'ML', 'chapter': 'ch5', 'name_size': 20.0, 'cost_size': 11.0, 'icons': [],
+                'sections': [{'heading': 'Styles', 'page': 10,
+                              'traits': {'category': 'templates', 'kind': 'style', 'line': 'points',
+                                         'name_size': 20.0, 'members': {'name_size': 14.0}}}],
+                'rename': [{'page': 10, 'name': 'Net Fighting', 'section': 'Styles', 'size': 20.0,
+                            'to': 'Net Fighting Styles'}],
+                'boxes': {'10.1': {'traits': {'from': 'Styles', 'name_size': 14.0}},
+                          '10.2': {'traits': {'from': 'Styles', 'name_size': 14.0, 'name': 'Raft Poling'}}}}
+        entries, report = convert_traits.convert_chapter(styles(), plan)
+        by = {f'{c}/{e["slug"]}': e for c, e in entries}
+        self.assertEqual(report['errors'], [])
+        self.assertEqual(sorted(by), ['rules/styles', 'templates/harbor-net', 'templates/net-fighting',
+                                      'templates/net-fighting-styles', 'templates/oar-dance', 'templates/raft-poling',
+                                      'templates/skiff-rowing'])
+        self.assertEqual(by['templates/oar-dance']['name'], 'Oar Dance')
+        self.assertEqual(by['templates/oar-dance']['fields'], {'kind': 'style', 'points': '2 points'})
+        family = by['templates/net-fighting-styles']
+        self.assertEqual((family['name'], family['fields']['group'], family['fields']['printed_name']),
+                         ('Net Fighting Styles', True, 'Net Fighting'))
+        net = by['templates/net-fighting']
+        self.assertEqual((net['fields'], net['relations']),
+                         ({'kind': 'style', 'points': '3 points'},
+                          [{'role': 'adds-to', 'to': 'templates/net-fighting-styles'}]))
+        skiff = by['templates/skiff-rowing']
+        self.assertEqual((skiff['section'], skiff['fields'], skiff['content'][0]['text']),
+                         ('Boat Styles', {'kind': 'style', 'points': '1 point'}, 'Rowing as a fight.'))
+        raft = by['templates/raft-poling']
+        self.assertEqual((raft['section'], raft['fields']['points']), ('Raft Poling', '2 points'))
+        self.assertEqual(report['boxes_as_lists'], [{'box': '10.1', 'list': 'Styles', 'section': 'Boat Styles'},
+                                                    {'box': '10.2', 'list': 'Styles', 'section': 'Raft Poling'}])
+        # the panels' titles: one left out with nothing of its own under it; the name given to the
+        # other is no printed heading, and is not listed
+        self.assertEqual([x['text'] for x in report['left_out']], ['Boat Styles'])
+
+
 class IntroTraitsTest(unittest.TestCase):
     def test_an_opening_that_runs_on_into_traits_is_a_section_and_its_traits_the_list(self):
         p = Page()
