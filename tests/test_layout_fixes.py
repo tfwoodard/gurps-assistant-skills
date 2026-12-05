@@ -101,6 +101,8 @@ class CapitalsTest(unittest.TestCase):
         # ...but a small word between hyphens stays small
         self.assertEqual(entry_text.fix_case('OAR-AND-SAIL DRILL'), 'Oar-and-Sail Drill')
         self.assertEqual(entry_text.fix_case('SHIP-TO-SHORE SIGNALS'), 'Ship-to-Shore Signals')
+        # "vs." is a small word too, as the book sets it in a heading in small letters
+        self.assertEqual(entry_text.fix_case('LAMP VS. LANTERN'), 'Lamp vs. Lantern')
 
 
 class HeadingSizeTest(unittest.TestCase):

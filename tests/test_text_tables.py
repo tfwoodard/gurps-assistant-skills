@@ -632,5 +632,36 @@ class HeaderAndFootTest(unittest.TestCase):
         self.assertEqual(out[0]['block']['rows'][1], ['1', 'Gale', ''])
 
 
+class PartsAtTest(unittest.TestCase):
+    """A long cell running up close to a column of short figures leaves a blank narrower than
+    two columns usually have: the plan says where the two part (`parts_at`), and the reader
+    checks that no row has a word there."""
+    # "2d+1(2)ex" ends at 152.75 and the "3" beside it starts at 157: a blank of 4.25 points
+    ROWS = [[(60, 'Harpoon'), (110, '2d+1(2)ex'), (157, '3'), (190, '50')],
+            [(60, 'Net'), (110, 'bind'), (157, '1'), (190, '10')],
+            [(60, 'Gaff'), (110, '1d(3)cut'), (157, '2'), (190, '1')]]
+    HEADER = [(60, 'Tool'), (110, 'Damage'), (155, 'Acc'), (190, 'Reach')]
+
+    def read(self, parts_at=()):
+        lines = table(self.ROWS, self.HEADER)
+        cols, cells, _, failures, _ = entry_text.read_grouped_table(lines[0], lines[1:], parts_at=parts_at)
+        return cols, cells, failures
+
+    def test_unaided_the_narrow_blank_parts_nothing(self):
+        cols, cells, _ = self.read()
+        self.assertEqual(cells[0][:2], ['Harpoon', '2d+1(2)ex 3'])
+
+    def test_where_the_plan_says_two_columns_part_they_do(self):
+        cols, cells, failures = self.read(parts_at=[155.0])
+        self.assertEqual(failures, [])
+        self.assertEqual(cols, ['Tool', 'Damage', 'Acc', 'Reach'])
+        self.assertEqual(cells[0], ['Harpoon', '2d+1(2)ex', '3', '50'])
+
+    def test_a_part_across_a_rows_word_fails_the_table(self):
+        _, _, failures = self.read(parts_at=[120.0])
+        self.assertIn("the plan parts columns at x=120.0, but a row has a word there: 'Harpoon 2d+1(2)ex 3 50'",
+                      failures)
+
+
 if __name__ == '__main__':
     unittest.main()

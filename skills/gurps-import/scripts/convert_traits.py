@@ -66,7 +66,10 @@ the panel's last lines are text after the table (a way to work out what it lists
 a paragraph after it, or, when they are numbered notes the rows cite ("[1] ..."), as a list
 keyed by number. `empty_cells` lists the cells, as [row, column] counted from 1, that the
 page prints blank ("No lamps are lit." filling a row whose last column is left empty); any other
-empty cell fails the table, and so does one listed that is not blank.
+empty cell fails the table, and so does one listed that is not blank. `parts_at` gives x positions
+(points from the page's left) where two columns part though the rows leave only a narrow blank
+there (a long cell set close to a column of short figures); a row with a word across one fails
+the table.
 
 `sections` names only the sections that are trait lists (matched by heading and page; a heading
 set over two or more lines is given joined). A list's `traits.category` may be `"by-cost"` for a
@@ -124,6 +127,17 @@ the next trait, goes to the section's own entry ("ESP Abilities" after "ESP Tale
 `split_labelled` ({ref: {fields, except}}) makes each paragraph of that entry that opens with a
 label ("*Body of Air:* ...") an entry of its own, named by the label, with the paragraphs after
 it, adding to the entry it came from; a label in `except` ("Note") stays with that entry.
+`labelled_under` ({"headings": {heading: kind}, "category": ...}) does the same for every entry
+of the chapter, but only for the labelled paragraphs under one of those headings (up to the next
+heading): each becomes an entry of that category and kind, its field `special_to` the entry it
+came from, which it `adds-to` (a note on an advantage's "New Special Enhancements", each a
+modifier of it). Paragraphs before the first label stay with the entry, as does the heading. A
+name two of them share is named with its entry ("Aware (Channeling)", `printed_name` "Aware"),
+and the report's `labelled_renamed` lists those; `labelled_under` lists every one made. A heading
+the plan names that no entry has is an error.
+`no_cost_names` ([{page, text}]) names traits that print no cost line in a list whose traits do (a
+note on a group of traits among notes that each point to one): each is read with no cost. One not
+found on its page is an error.
 
 `--taken` (or `--library-data`, for every category index in a library-data folder) gives the slugs
 the library holds: a trait of the same name as another source's, in the same category, becomes a
@@ -136,6 +150,7 @@ any), `questions`, `left_out`, `dehyphenated`, `table_like` (lines spaced like t
 be looked at on the page) and counts. Exit status 1 when there are errors.
 """
 import argparse
+import collections
 import json
 import os
 import re
@@ -316,6 +331,8 @@ def convert_chapter(layout, plan, taken=None, words=None, dictionary=None, skill
         mark_paragraphs(lines, set(plan.get('run_on_labels', [])))
     body = [l for l in lines if not l.get('box')]
     not_traits = {(n['page'], n['text']) for n in plan.get('not_traits', [])}
+    no_cost_names = {(n['page'], n['text']) for n in plan.get('no_cost_names', [])}
+    no_cost_found = set()
     trait_sections = {(s['page'], s['heading'].lower()): s for s in plan.get('sections', [])}
     used_sections = set()
     entries = list(table_entries)           # (category, entry)
@@ -608,6 +625,11 @@ def convert_chapter(layout, plan, taken=None, words=None, dictionary=None, skill
                 # a name with no cost over traits set smaller: the group they belong to
                 cost = None
                 fields['group'] = True
+            elif not cost_lines and (page, heading_text(name_run)) in no_cost_names:
+                # a trait the plan says prints no cost line in a list whose traits do (a note on a
+                # group of traits, among notes that each point to one)
+                cost = None
+                no_cost_found.add((page, heading_text(name_run)))
             elif not cost_lines:
                 report['errors'].append(f'p{page}: {name!r} has no cost line under its name; if it is not a '
                                         f'trait, list it in the plan\'s not_traits')
@@ -736,6 +758,8 @@ def convert_chapter(layout, plan, taken=None, words=None, dictionary=None, skill
             report['errors'].append(f'plan trait_ends: no heading {e_["text"]!r} on p{e_["page"]} after a trait')
     for key in set(renames) - renamed:
         report['errors'].append(f'plan rename: no trait {key[1]!r} on p{key[0]}')
+    for page_, text_ in sorted(no_cost_names - no_cost_found):
+        report['errors'].append(f'plan no_cost_names: no trait {text_!r} with no cost line on p{page_}')
     for key in set(trait_sections) - used_sections:
         report['errors'].append(f'plan section {trait_sections[key]["heading"]!r} (p{key[0]}) matches no heading; '
                                 f'headings found: ' + '; '.join(f'p{runs[i][1][0]["page"]} {fix_case(heading_text(runs[i][1]))}' for i in section_at))
@@ -805,7 +829,7 @@ def convert_chapter(layout, plan, taken=None, words=None, dictionary=None, skill
                 report['errors'].append(f'box {bid} (p{region["page"]}): no header line and two rows to read as a table')
                 continue
             block = table_block(bl[:k], bl[k:], report, target, ' '.join(l['text'] for l in title_lines), bp.get('fold'),
-                                empty=[tuple(c) for c in bp.get('empty_cells', [])])
+                                empty=[tuple(c) for c in bp.get('empty_cells', [])], parts_at=bp.get('parts_at', ()))
             if block is None:
                 continue
             blocks = owner['content']
@@ -932,6 +956,56 @@ def convert_chapter(layout, plan, taken=None, words=None, dictionary=None, skill
         owner['content'] = keep
         entries += [(category, e) for e in new]
         report.setdefault('split', []).append({'entry': ref, 'into': [e['name'] for e in new]})
+
+    # --- labelled paragraphs under the headings the plan names: entries of their own -----------
+    # ("New Special Enhancements" in a note on an advantage, each "*Name*: ..." a modifier of it)
+    under = plan.get('labelled_under')
+    if under:
+        kinds = under['headings']
+        found_headings = set()
+        made = []                                 # (owner category, owner, new entry)
+        for category, owner in entries:
+            keep, current, heading = [], None, None
+            for b in owner['content']:
+                if b['type'] == 'heading':
+                    heading = b.get('text') if b.get('text') in kinds else None
+                    if heading:
+                        found_headings.add(heading)
+                    current = None
+                    keep.append(b)
+                    continue
+                m = LABELLED.match(b.get('text', '')) if heading and b['type'] == 'paragraph' else None
+                if m:
+                    label = m.group('label').strip()
+                    page = next((l['page'] for l in lines if plain(l['text']).startswith(label + ':')),
+                                owner['page'])
+                    current = {'slug': slugify(label), 'name': label, 'source': source, 'chapter': chapter,
+                               'section': owner['name'], 'page': page,
+                               'fields': {'kind': kinds[heading], 'special_to': owner['name']},
+                               'level': owner.get('level', 2) + 1, 'content': [dict(b, text=m.group('rest'))],
+                               'relations': [{'role': 'adds-to', 'to': f'{category}/{owner["slug"]}'}]}
+                    made.append((category, owner, current))
+                elif current is not None and heading:
+                    current['content'].append(b)  # a paragraph after one: it goes on
+                else:
+                    keep.append(b)
+            owner['content'] = keep
+        # A name two of them share, or one the chapter or the library gives another entry of the
+        # category, is a different modifier of each trait: named with the trait ("Aware
+        # (Channeling)"), as printed in `printed_name`.
+        count = collections.Counter(e['name'] for _, _, e in made)
+        others = {e['slug'] for c, e in entries if c == under['category']} | set(taken.get(under['category'], {}))
+        for _, owner, e in made:
+            if count[e['name']] > 1 or e['slug'] in others:
+                e['fields']['printed_name'] = e['name']
+                e['name'] = f'{e["name"]} ({owner["name"]})'
+                e['slug'] = slugify(e['name'])
+                report.setdefault('labelled_renamed', []).append({'name': e['name'], 'page': e['page']})
+        entries += [(under['category'], e) for _, _, e in made]
+        report['labelled_under'] = [{'entry': f'{under["category"]}/{e["slug"]}', 'of': e['relations'][0]['to']}
+                                    for _, _, e in made]
+        for h in sorted(set(kinds) - found_headings):
+            report['errors'].append(f'plan labelled_under: no heading {h!r} in any entry')
 
     # --- pointers to a write-up of the same name in the chapter --------------------------------
     # A list may name a trait again where the alphabet puts it, pointing to its write-up under a
