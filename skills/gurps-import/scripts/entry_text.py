@@ -48,7 +48,7 @@ def plain(s):
 
 
 SMALL_WORDS = {'a', 'an', 'and', 'as', 'at', 'but', 'by', 'for', 'from', 'in', 'into', 'of', 'on', 'or', 'the',
-               'to', 'with'}
+               'to', 'vs.', 'with'}
 
 
 ACRONYMS = {'GM', 'NPC', 'PC', 'GURPS', 'ST', 'DX', 'IQ', 'HT', 'HP', 'FP', 'TL', 'DR', 'LC', 'SM'}   # kept in capitals
@@ -185,6 +185,12 @@ def join_lines(parts, report, where, vocab=None):
             marks = end.group(1)
             if marks and p.startswith(marks) and not p.startswith(marks + '*'):
                 out, p = out[:-len(marks)], p[len(marks):]     # one styled run across the line break
+            if re.search(r'/-$', out) and re.match(r'^\*{0,3}[A-Za-z]', p):
+                # a break after a slash ("Sound/-" / "Vibration"): the hyphen only marks the break
+                report.setdefault('dehyphenated', []).append(
+                    {'entry': where, 'from': out[-20:] + p[:20], 'to': out[-20:-1] + p[:20], 'why': 'a break after a slash'})
+                out = out[:-1] + p
+                continue
             head = re.search(r'([\w’\']+)-$', out)
             tail = re.match(r'^\*{0,3}([\w’\']+)', p)
             if vocab is not None and head and tail:
@@ -808,12 +814,13 @@ def read_text_table(header, rows, empty=(), fold=None):
     return columns, cells, banners, failures
 
 
-def read_grouped_table(header, rows, empty=(), fold=None, notes=None):
+def read_grouped_table(header, rows, empty=(), fold=None, notes=None, parts_at=()):
     """read_text_table, for rows that may hold group headings: a heading line among them (a
     larger or bolder line, "Lamps" over the rows of lamps) is no row but starts a group. Returns
     its (columns, rows of cells, banners, failures, groups), each group {"before": the index of
     the first row under it, "text": its words}. `notes`, a list, is given how the header was read
-    where the page left a column unnamed."""
+    where the page left a column unnamed. `parts_at` gives x positions where the plan says two
+    columns part though the blank there is narrow; a row with a word across one fails the table."""
     headers = header if isinstance(header, list) else [header]
     size = headers[0]['size']
     shown = ' / '.join(h['text'] for h in headers)
@@ -829,10 +836,16 @@ def read_grouped_table(header, rows, empty=(), fold=None, notes=None):
         return [], [], [], ['it has no rows'], []
     left = min(l['x0'] for l in rows)
     right = max(l['x1'] for l in rows)
+    # Where the plan says two columns part (a long cell running up closer to a column of short
+    # figures than a blank between columns usually is): no row may have a word across it.
+    for x in parts_at:
+        across = [l['text'] for l in rows if any(w[1] < x < w[2] for w in l['words'])]
+        if across:
+            failures.append(f'the plan parts columns at x={x}, but a row has a word there: {across[0]!r}')
 
     def blanks(tails):
         """The blanks wide enough to part columns, left clear by every row's words (those before
-        its flush-right tail, if it has one)."""
+        its flush-right tail, if it has one), and where the plan says columns part."""
         step = 0.5
         kept = [w for i, l in enumerate(rows) for w in l['words'][:tails.get(i, len(l['words']))]]
         if not kept:
@@ -851,7 +864,7 @@ def read_grouped_table(header, rows, empty=(), fold=None, notes=None):
                 if (k - start) * step >= COLUMN_GAP * size:
                     found.append(lo + (start + k) / 2 * step)
                 start = None
-        return found
+        return sorted(set(found) | {x for x in parts_at if not any(abs(x - f) < COLUMN_GAP * size for f in found)})
 
     tails = {}
     seps = blanks(tails)
@@ -1135,12 +1148,14 @@ def read_grouped_table(header, rows, empty=(), fold=None, notes=None):
     return columns, out_rows, banners, failures, groups
 
 
-def table_block(headers, rows, report, where, title='', fold=None, empty=()):
+def table_block(headers, rows, report, where, title='', fold=None, empty=(), parts_at=()):
     """Read one text table and note it in the report's `tables`. Returns its block, or None when
     a check failed (the failure is in the report's `errors`, and nothing is written on a guess).
-    `empty` lists the cells the page prints blank (read_text_table)."""
+    `empty` lists the cells the page prints blank (read_text_table); `parts_at` where the plan
+    says two columns part (read_grouped_table)."""
     header_notes = []
-    columns, cells, banners, failures, groups = read_grouped_table(headers, rows, empty, fold, header_notes)
+    columns, cells, banners, failures, groups = read_grouped_table(headers, rows, empty, fold, header_notes,
+                                                                   parts_at)
     shown = ' / '.join(h['text'] for h in headers)
     note = {'entry': where, 'page': headers[0]['page'], 'header': shown, 'columns': columns, 'rows': cells,
             'failures': failures}

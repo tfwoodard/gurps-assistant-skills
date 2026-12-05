@@ -66,7 +66,10 @@ the panel's last lines are text after the table (a way to work out what it lists
 a paragraph after it, or, when they are numbered notes the rows cite ("[1] ..."), as a list
 keyed by number. `empty_cells` lists the cells, as [row, column] counted from 1, that the
 page prints blank ("No lamps are lit." filling a row whose last column is left empty); any other
-empty cell fails the table, and so does one listed that is not blank.
+empty cell fails the table, and so does one listed that is not blank. `parts_at` gives x positions
+(points from the page's left) where two columns part though the rows leave only a narrow blank
+there (a long cell set close to a column of short figures); a row with a word across one fails
+the table.
 
 `sections` names only the sections that are trait lists (matched by heading and page; a heading
 set over two or more lines is given joined). A list's `traits.category` may be `"by-cost"` for a
@@ -826,7 +829,7 @@ def convert_chapter(layout, plan, taken=None, words=None, dictionary=None, skill
                 report['errors'].append(f'box {bid} (p{region["page"]}): no header line and two rows to read as a table')
                 continue
             block = table_block(bl[:k], bl[k:], report, target, ' '.join(l['text'] for l in title_lines), bp.get('fold'),
-                                empty=[tuple(c) for c in bp.get('empty_cells', [])])
+                                empty=[tuple(c) for c in bp.get('empty_cells', [])], parts_at=bp.get('parts_at', ()))
             if block is None:
                 continue
             blocks = owner['content']

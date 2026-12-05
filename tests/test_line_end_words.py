@@ -72,6 +72,13 @@ class JoinTest(unittest.TestCase):
         self.assertEqual(text, 'roll vs. IQ - Complexity to succeed')
         self.assertEqual(report['hyphens_kept'][0]['why'], 'a dash standing by itself, not a broken word')
 
+    def test_a_hyphen_after_a_slash_only_marks_the_break(self):
+        text, report = join('the Tide/-', 'Marsh gifts')
+        self.assertEqual(text, 'the Tide/Marsh gifts')
+        self.assertEqual(report['dehyphenated'][0]['why'], 'a break after a slash')
+        self.assertEqual(report['questions'], [])
+        self.assertEqual(join('a ratio of 1/-', '2 or less')[0], 'a ratio of 1/-2 or less')   # a minus: kept
+
     def test_a_hanging_hyphen_before_a_conjunction_keeps_its_space(self):
         text, report = join('hard to use near-', 'or far-reaching gifts')
         self.assertEqual(text, 'hard to use near- or far-reaching gifts')
