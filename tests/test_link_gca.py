@@ -68,7 +68,9 @@ ENTRIES = {
 FILE = 'Marsh Lamps 4e.gdf'
 
 
-class LinkGca(unittest.TestCase):
+class Base(unittest.TestCase):
+    GDF, ENTRIES = GDF, ENTRIES
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.lib = os.path.join(self.tmp.name, 'library')
@@ -78,11 +80,11 @@ class LinkGca(unittest.TestCase):
             {'code': 'ML', 'title': 'Marsh Lamps', 'edition': '4e', 'chapters': [], 'data_files': []}], 'data_files': []})
         gdf = os.path.join(self.tmp.name, FILE)
         with open(gdf, 'w', encoding='utf-8', newline='\r\n') as f:
-            f.write(GDF)
+            f.write(self.GDF)
         r = subprocess.run([sys.executable, os.path.join(SCRIPTS, 'add_data_file.py'), gdf, '--library', self.lib,
                             '--source', 'ML'], capture_output=True, text=True, encoding='utf-8')
         assert r.returncode == 0, r.stderr
-        for cat, entries in ENTRIES.items():
+        for cat, entries in self.ENTRIES.items():
             os.makedirs(os.path.join(self.lib, 'library-data', cat))
             records = []
             for slug, name, page, fields in entries:
@@ -116,6 +118,9 @@ class LinkGca(unittest.TestCase):
         with open(out, encoding='utf-8') as f:
             return r, json.load(f)
 
+
+
+class LinkGca(Base):
     def test_exact_matches_link_and_the_rest_are_proposed_by_kind(self):
         r, rep = self.run_it()
         self.assertEqual(r.returncode, 0, r.stderr)
@@ -214,6 +219,36 @@ class LinkGca(unittest.TestCase):
         self.assertNotIn('gca', json.loads(self.read('library-data/advantages/keeper-rank.json')))
         r, _ = self.run_it({}, '--write')
         self.assertIn('wrote 0 entries', r.stdout)
+
+
+class TwoOfOneName(Base):
+    """A data file gives two definitions one name in one group, on different pages (an enhancement
+    and a limitation): each is told apart by its page, linked to the entry on that page, and
+    reported as defined twice."""
+    GDF = GDF.replace('<Tide Sense>', 'Hushed, +10%, page(ML42)\nHushed, -10%, page(ML43)\n<Tide Sense>')
+    ENTRIES = dict(ENTRIES, modifiers=ENTRIES['modifiers'] + [
+        ('hushed', 'Hushed', 42, {'cost': '+10%'}), ('hushed-limitation', 'Hushed', 43, {'cost': '-10%'})])
+
+    def test_each_is_linked_by_its_page_and_both_are_reported(self):
+        r, rep = self.run_it({}, '--write')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(json.loads(self.read('library-data/modifiers/hushed.json'))['gca'],
+                         [{'item': 'Hushed', 'group': '_General', 'page': 'ML42', 'file': FILE}])
+        self.assertEqual(json.loads(self.read('library-data/modifiers/hushed-limitation.json'))['gca'],
+                         [{'item': 'Hushed', 'group': '_General', 'page': 'ML43', 'file': FILE}])
+        self.assertEqual(sorted(d['page'] for d in rep['defined_twice']), ['ML42', 'ML43'])
+        self.assertTrue(all(d['told_apart_by'] == 'page' for d in rep['defined_twice']))
+        self.assertEqual(rep['claimed_twice'], [])
+
+    def test_the_links_file_names_one_by_its_page_and_must_when_it_names_one_of_them(self):
+        r, rep = self.run_it({'links': {'modifiers/hushed-limitation': [
+            {'item': 'Hushed', 'group': '_General', 'page': 'ML42'}]}, 'none': {'modifiers/hushed': 'a test'}})
+        self.assertEqual(rep['errors'], [])
+        self.assertEqual(dict(rep['links'])['modifiers/hushed-limitation'],
+                         [{'item': 'Hushed', 'group': '_General', 'page': 'ML42', 'file': FILE}])
+        r, rep = self.run_it({'links': {'modifiers/hushed-limitation': [{'item': 'Hushed', 'group': '_General'}]}})
+        self.assertIn("links file: modifiers/hushed-limitation: 'Hushed' in _General is defined on several pages "
+                      "(ML42, ML43); name its page", rep['errors'])
 
 
 class CitedPages(unittest.TestCase):

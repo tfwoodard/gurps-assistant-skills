@@ -463,7 +463,10 @@ in `sources/<code>/plans/links.json`: `links` for an entry's definitions,
 `none` for an entry with none (and why), `not_entries` for a definition with
 no entry (and why), and `accept` for a kind confirmed as a whole. Then run
 with `--write`. A links file naming an entry or definition that isn't there
-stops the run with nothing written.
+stops the run with nothing written. A name the data file defines twice in one
+group, on different pages, is told apart by its page: its link carries
+`page`, and the links file names the one it means with `page` too; list the
+pair among the file's faults.
 
 Pairs whose costs differ are faults in the data file, the book or the
 import, or a rule the comparison can't see (an optional specialty a step
