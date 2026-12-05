@@ -105,6 +105,7 @@ def chapter():
     p.para('In fog, every gift is at -2.')
     p.at(box=None)
     p.line('The marsh gives and the marsh', size=14.0, aside=True)        # a pull quote
+    p.line('Reed Boat', size=14.0, aside=True, caption=True)              # a picture's caption
     return {'lines': p.lines, 'regions': [{'id': '10.1', 'kind': 'box', 'page': 10, 'bbox': [50, 480, 400, 560]}]}
 
 
@@ -170,7 +171,8 @@ class ConvertTest(unittest.TestCase):
 
     def test_what_is_left_out_is_listed_with_why(self):
         self.assertEqual([(x['text'], x['why']) for x in self.report['left_out']],
-                         [('The marsh gives and the marsh', 'pull quote'), ('BOAT', 'lettering in the picture'),
+                         [('The marsh gives and the marsh', 'pull quote'), ('Reed Boat', "a picture's caption"),
+                          ('BOAT', 'lettering in the picture'),
                           ('FLAWS', 'a heading with nothing under it but other entries')])
 
     def test_a_line_spaced_like_a_table_row_and_a_word_joined_across_a_line_end_are_reported(self):

@@ -423,6 +423,34 @@ class TextTableTest(unittest.TestCase):
         self.assertEqual(report['errors'], [])
         self.assertEqual(out[0]['block']['rows'], [['Ladder', '1 rung'], ['Rope-down (no gloves)', '2 feet'], ['Wall', '1 foot']])
 
+    def test_a_name_running_on_beside_the_rest_of_a_long_cell_stays_in_its_row(self):
+        t = table([[(70, 'Oar'), (130, 'Paddle'), (200, 'Push')],
+                   [(70, 'Hook'), (130, 'Gaff,'), (200, 'Pull')],
+                   [(70, '(Boat)'), (130, 'Long Gaff')],
+                   [(70, 'Net'), (130, 'Seine'), (200, 'Cast')],
+                   [(70, '(Hand)')]],
+                  [(70, 'Name'), (130, 'Kinds'), (200, 'Way')])
+        out, report = self.read(t)
+        self.assertEqual(report['errors'], [])
+        self.assertEqual(out[0]['block']['rows'], [['Oar', 'Paddle', 'Push'], ['Hook (Boat)', 'Gaff, Long Gaff', 'Pull'],
+                                                   ['Net (Hand)', 'Seine', 'Cast']])
+
+    def test_a_line_starting_with_a_bracket_that_leaves_a_cell_the_row_above_left_blank_is_a_row(self):
+        t = table([[(70, 'Oar'), (130, 'Paddle'), (200, 'Push')],
+                   [(70, 'Hook'), (130, 'Gaff')],
+                   [(70, '(Boat)'), (130, 'Long Gaff')]],
+                  [(70, 'Name'), (130, 'Kinds'), (200, 'Way')])
+        _, report = self.read(t)
+        self.assertIn("row 2 has nothing in column 3: 'Hook Gaff'", report['errors'][0])
+
+    def test_a_line_starting_with_a_small_letter_under_the_last_row_stays_a_row_of_its_own(self):
+        t = table([[(70, 'Oar'), (130, 'Paddle'), (200, 'Push')],
+                   [(70, 'Hook'), (130, 'Gaff'), (200, 'Pull')],
+                   [(70, 'etc.')]],
+                  [(70, 'Name'), (130, 'Kinds'), (200, 'Way')])
+        out, report = self.read(t)
+        self.assertIn("row 3 has nothing in column 2: 'etc.'", report['errors'][0])
+
     def test_a_name_set_over_three_lines_hanging_under_its_first_is_one_row(self):
         t = table([[(70, 'Pebble'), right(190, '1 oz')],
                    [(70, 'Basket of')],
