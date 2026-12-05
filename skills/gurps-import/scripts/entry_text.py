@@ -1196,8 +1196,10 @@ def with_text_tables(lines, report, where, empty=()):
     not check out. One that fails a check is left as the lines it was and goes in the report's
     `errors`. `empty` lists the cells, [row, column], that the page prints blank in the entry's
     table."""
-    def follows(nxt, prev, first):
-        return (not nxt.get('heading') and not nxt.get('block') and nxt['page'] == first['page'] and
+    def follows(nxt, prev, first, header=False):
+        # (a header's second line may be set as a heading, as its first is: "(tons) ST" under
+        # "Weight Total Example")
+        return ((header or not nxt.get('heading')) and not nxt.get('block') and nxt['page'] == first['page'] and
                 nxt['column'] == first['column'] and nxt.get('box') == first.get('box') and
                 0 < nxt['baseline'] - prev['baseline'] <= ROW_LEADING * first['size'])
 
@@ -1219,7 +1221,7 @@ def with_text_tables(lines, report, where, empty=()):
             continue
         headers = [l]
         j = i + 1
-        while j < len(lines) and is_table_header(lines[j]) and follows(lines[j], headers[-1], l):
+        while j < len(lines) and is_table_header(lines[j]) and follows(lines[j], headers[-1], l, header=True):
             headers.append(lines[j])
             j += 1
         rows, prev = [], headers[-1]
