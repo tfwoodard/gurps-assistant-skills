@@ -162,6 +162,9 @@ PDF or anything read from it into the repo.
      parts nothing; a table's first row may sit a little further under its header (1.6 × the
      type size) than its rows sit under each other. A chapter converted again keeps its
      `labelled_under` entries' names: what the library holds from that chapter is no other entry.
+     A trait list's header row may be set in bold italics at the text's size, as a text table's
+     is; a list that prints no page at all (counts worked out from another book) takes the
+     plan's `no_page_column`.
 2. Check it's the chapter it should be: its first heading matches the chapter
    list. If not, say so and stop.
 3. Look at a few pages with `--text` and at the page images where the layout is

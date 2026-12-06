@@ -105,6 +105,39 @@ class TraitListsTest(unittest.TestCase):
         self.assertTrue(any("the row 'Flax' ends 'twenty', not a page" in e for e in report['errors']), report['errors'])
 
 
+def counts_chapter():
+    """A list of charms and their counts, worked out from another book: no page column, its header
+    in bold italics at the text's size (no heading), one count a word."""
+    ls = [at(line(80.0, [(200, 'CHARM COUNTS')]), 'full', heading=2),
+          at(line(95.0, [(60, 'Each charm and how many charms it needs first.')]), 'full'),
+          at(line(110.0, [(60, 'Charm'), (150, 'Kind'), (220, 'Count')], True), 'left'),
+          at(line(121.0, [(60, 'Glimmer'), (150, 'Light'), (222, '0')]), 'left'),
+          at(line(132.0, [(60, 'Lull'), (150, 'Sleep'), (222, '2')]), 'left'),
+          at(line(143.0, [(60, 'Hush'), (150, 'Sound'), (220, 'Varies')]), 'left')]
+    return {'lines': ls, 'regions': []}
+
+
+COUNTS_PLAN = {'source': 'ML', 'chapter': 'counts', 'name_size': 14.0, 'cost_size': 11.0, 'icons': [],
+               'lists': [{'heading': 'Charm Counts', 'page': 10, 'header_starts': 'Charm', 'name': 'Charm Counts',
+                          'no_page_column': True}]}
+
+
+class NoPageColumnTest(unittest.TestCase):
+    def test_a_header_in_bold_italics_at_the_texts_size_and_a_list_with_no_page_column(self):
+        entries, report = convert(COUNTS_PLAN, counts_chapter())
+        self.assertEqual(report['errors'], [])
+        table = next(e for _, e in entries if e['slug'] == 'charm-counts')['content'][-1]
+        self.assertEqual(table['columns'], ['Charm', 'Kind', 'Count'])
+        self.assertEqual(table['rows'], [['Glimmer', 'Light', '0'], ['Lull', 'Sleep', '2'], ['Hush', 'Sound', 'Varies']])
+
+    def test_without_no_page_column_a_last_cell_that_is_no_page_refuses_the_list(self):
+        plan = json.loads(json.dumps(COUNTS_PLAN))
+        del plan['lists'][0]['no_page_column']
+        entries, report = convert(plan, counts_chapter())
+        self.assertEqual([e['slug'] for _, e in entries], [])
+        self.assertTrue(any("the row 'Hush' ends 'Varies', not a page" in e for e in report['errors']), report['errors'])
+
+
 EDGE = 380 + 0.5 * 9.5 * 11          # the right edge of the header "Needs Count", set at x 380
 
 
