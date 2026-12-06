@@ -56,6 +56,10 @@ The links file (`sources/<code>/plans/links.json`):
 apart, with their reason, every run; one that no longer differs is listed too.
 
 A modifier is named with its group (GCA files modifiers by group, and one name can be in many).
+A name a file defines twice in one group, on different pages (an enhancement and a limitation), is
+told apart by its page: its link carries `page`, the links file names the one it means by `page`
+too ({"item": "Usually On", "group": "_General", "page": "P100"}; naming one of them without its page
+is an error), and both are listed as defined twice, as a fault in the file.
 
 Costs are compared only where both sides say one thing: a printed "N points" against a data file
 cost of N, and "N points/level" against "N/2N" (GCA's running total by level); a modifier's
@@ -143,16 +147,18 @@ class Definition:
         self.page = self.tags.get('page', '')
         self.pages = cited(self.page)
         self.helper = self.name.startswith('_')
+        self.by_page = False      # one of a name the file defines twice in a group, told apart by its page
         # GCA names a modifier's variants "Delay: Fixed" or "Unreliable/Activation" as well as "Name (ext)"
         self.bases = [self.name] + ([b for b in (self.name.split(': ')[0], self.name.split('/')[0])
                                      if b != self.name] if self.category == 'modifiers' else [])
 
     @property
     def key(self):
-        return (self.file, self.item, self.group)
+        return (self.file, self.item, self.group) + ((self.page,) if self.by_page else ())
 
     def link(self):
-        return {'item': self.item, **({'group': self.group} if self.group else {}), 'file': self.file}
+        return {'item': self.item, **({'group': self.group} if self.group else {}),
+                **({'page': self.page} if self.by_page else {}), 'file': self.file}
 
     def show(self):
         return {'item': self.item, **({'group': self.group} if self.group else {}), 'page': self.page,
@@ -281,6 +287,16 @@ def link(entries, defs, links_file, source):
     full = collections.defaultdict(list)             # (category, full name) -> definitions
     any_section = collections.defaultdict(list)      # name -> definitions in any section
     seen, twice = {}, []
+    # A name a file defines twice in one group, on different pages (an enhancement and a
+    # limitation): each is told apart by its page, and both are listed as defined twice.
+    pages_of = collections.defaultdict(list)
+    for d in defs:
+        pages_of[d.key].append(d.page)
+    for d in defs:
+        ps = pages_of[(d.file, d.item, d.group)]
+        if len(ps) > 1 and len(set(ps)) == len(ps):
+            d.by_page = True
+            twice.append(dict(d.show(), told_apart_by='page'))
     for d in defs:
         if d.key in seen:
             twice.append(d.show())
@@ -310,7 +326,12 @@ def link(entries, defs, links_file, source):
 
     def resolve(r, spec):
         item, group = (spec, '') if isinstance(spec, str) else (spec.get('item', ''), spec.get('group', ''))
-        hits = [d for d in by_item.get(item, []) if not group or d.group == group]
+        page = '' if isinstance(spec, str) else spec.get('page', '')
+        hits = [d for d in by_item.get(item, []) if (not group or d.group == group) and (not page or d.page == page)]
+        if len(hits) > 1 and all(d.by_page for d in hits) and len({d.group for d in hits}) == 1:
+            errors.append(f'links file: {r}: {item!r}{" in " + group if group else ""} is defined on several pages '
+                          f'({", ".join(sorted(d.page for d in hits))}); name its page')
+            return None
         if len(hits) != 1:
             errors.append(f'links file: {r}: {item!r}{" in " + group if group else ""} is '
                           f'{"no definition" if not hits else "in several groups; name its group"}')
@@ -550,7 +571,9 @@ def summary(report):
     lines.append(f'pairs not compared: {sum(report["not_compared"].values())}' +
                  ''.join(f'\n  {n} {why}' for why, n in sorted(report['not_compared'].items(), key=lambda x: -x[1])))
     lines.append(f'definitions two entries claim: {len(report["claimed_twice"])}')
-    lines.append(f'definitions a file has twice: {len(report["defined_twice"])}')
+    by_page = sum(1 for d in report['defined_twice'] if d.get('told_apart_by') == 'page')
+    lines.append(f'definitions a file has twice: {len(report["defined_twice"])}' +
+                 (f', {by_page} of them told apart by their pages' if by_page else ''))
     for e in report['errors']:
         lines.append(f'error: {e}')
     return '\n'.join(lines)

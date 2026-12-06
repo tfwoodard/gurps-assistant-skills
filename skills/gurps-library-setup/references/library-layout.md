@@ -769,6 +769,8 @@ into variants) and some have none (rules prose; a trait no data file covers
 yet). A modifier's link also names its `group`, GCA's category for it, since
 one name can be in many groups:
 `{ "item": "Accurate", "group": "_Attack Enhancements", "file": "..." }`.
+Where a file defines one name twice in one group, on different pages, the link
+also names its `page` (`"page": "P100"`), the one thing that tells the two apart.
 
 `gurps-import/scripts/link_gca.py` makes the links. A definition of the
 entry's name whose `page()` cites the entry's page is linked at once; anything
