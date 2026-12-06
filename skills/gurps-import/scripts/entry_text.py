@@ -708,6 +708,7 @@ def block_fields(seg, labels, report, name):
 # --- tables set in the text, without rules ---------------------------------------------------
 
 ROW_LEADING = 1.4       # x the type size: lines further apart than this are not rows of one table
+HEADER_LEADING = 1.6    # ...or, for the first row, this far under the header (a header may have a little space under it)
 COLUMN_GAP = 0.5         # x the type size: the least width of the blank between two columns (a word space is about a quarter)
 ALIGN_TOLERANCE = 2.5    # points: how far a column's cells may stray from its common edge or centre
 PHRASE_GAP = 0.8         # x the type size: words of a header further apart than this are different phrases
@@ -1211,12 +1212,14 @@ def with_text_tables(lines, report, where, empty=()):
     not check out. One that fails a check is left as the lines it was and goes in the report's
     `errors`. `empty` lists the cells, [row, column], that the page prints blank in the entry's
     table."""
-    def follows(nxt, prev, first, header=False):
+    def follows(nxt, prev, first, header=False, under_header=False):
         # (a header's second line may be set as a heading, as its first is: "(tons) ST" under
-        # "Weight Total Example")
+        # "Weight Total Example"; the first row may sit a little further under the header than
+        # the rows under each other)
+        leading = HEADER_LEADING if under_header else ROW_LEADING
         return ((header or not nxt.get('heading')) and not nxt.get('block') and nxt['page'] == first['page'] and
                 nxt['column'] == first['column'] and nxt.get('box') == first.get('box') and
-                0 < nxt['baseline'] - prev['baseline'] <= ROW_LEADING * first['size'])
+                0 < nxt['baseline'] - prev['baseline'] <= leading * first['size'])
 
     def group_heading(lines, j, prev, first):
         # (set off by a line's space above it, at most)
@@ -1244,7 +1247,7 @@ def with_text_tables(lines, report, where, empty=()):
         # its rows: it and what follows stay text. A heading set a little larger than the rows,
         # with a row under it, is a group heading among them ("Lamps" over the rows of lamps).
         while j < len(lines) and not is_table_header(lines[j]) and \
-                (follows(lines[j], prev, l) or group_heading(lines, j, prev, l)) and \
+                (follows(lines[j], prev, l, under_header=not rows) or group_heading(lines, j, prev, l)) and \
                 not (lines[j].get('words') and TABLE_NOTE.match(lines[j]['words'][0][0])):
             rows.append(lines[j])
             prev = lines[j]

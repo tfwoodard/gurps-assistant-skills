@@ -992,9 +992,14 @@ def convert_chapter(layout, plan, taken=None, words=None, dictionary=None, skill
             owner['content'] = keep
         # A name two of them share, or one the chapter or the library gives another entry of the
         # category, is a different modifier of each trait: named with the trait ("Aware
-        # (Channeling)"), as printed in `printed_name`.
+        # (Channeling)"), as printed in `printed_name`. (What the library holds from this chapter
+        # itself, written before, is no other entry: the chapter is being converted again.)
+        def elsewhere(held):
+            other, other_chapter = held if isinstance(held, tuple) else (held, None)
+            return (other, other_chapter) != (source, chapter)
         count = collections.Counter(e['name'] for _, _, e in made)
-        others = {e['slug'] for c, e in entries if c == under['category']} | set(taken.get(under['category'], {}))
+        others = {e['slug'] for c, e in entries if c == under['category']} | \
+            {s for s, held in taken.get(under['category'], {}).items() if elsewhere(held)}
         for _, owner, e in made:
             if count[e['name']] > 1 or e['slug'] in others:
                 e['fields']['printed_name'] = e['name']

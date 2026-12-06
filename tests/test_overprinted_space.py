@@ -38,6 +38,11 @@ def draw_page(path):
     c.drawString(x, h - 111, '-')
     # an ordinary space between words
     c.drawString(60, h - 122, 'Trim it daily.')
+    # after an ordinary space, a word's first letter printed over a space just after it starts
+    c.drawString(60, h - 133, 'Use a ')
+    x = 60 + stringWidth('Use a ', 'Helvetica', 9)
+    c.drawString(x + 0.005, h - 133, ' ')
+    c.drawString(x, h - 133, 'ready-made wick.')
     c.showPage()
     c.save()
 
@@ -53,7 +58,8 @@ class OverprintedSpaceTest(unittest.TestCase):
             self.assertEqual(r.returncode, 0, r.stderr)
             with open(out, encoding='utf-8') as f:
                 texts = [l['text'] for l in json.load(f)['lines']]
-        self.assertEqual(texts, ['The lanternlight fades.', 'Keep the wick-', 'Trim it daily.'])
+        self.assertEqual(texts, ['The lanternlight fades.', 'Keep the wick-', 'Trim it daily.',
+                                 'Use a ready-made wick.'])
 
 
 if __name__ == '__main__':

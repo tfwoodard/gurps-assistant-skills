@@ -513,6 +513,18 @@ class TextTableTest(unittest.TestCase):
         self.assertEqual(block['rows'], [['1', '+1'], ['2', '+2'], ['1', '+1'], ['2', '+2'], ['10', '+10']])
         self.assertEqual(block['groups'], [{'before': 0, 'text': 'Even'}, {'before': 2, 'text': 'Steep'}])
 
+    def test_the_first_row_may_sit_a_little_further_under_the_header_than_rows_under_each_other(self):
+        def lines(first_gap):
+            return [line(200.0, [(70, 'Wick'), (140, 'Hours')], True),
+                    line(200.0 + first_gap, [(70, 'Reed'), (140, '1')]),
+                    line(211.0 + first_gap, [(70, 'Cord'), (140, '2')]),
+                    line(222.0 + first_gap, [(70, 'Rush'), (140, '3')])]
+        out, report = self.read(lines(1.5 * SIZE))
+        self.assertEqual(report['errors'], [])
+        self.assertEqual(out[0]['block']['rows'], [['Reed', '1'], ['Cord', '2'], ['Rush', '3']])
+        out, _ = self.read(lines(1.7 * SIZE))                    # further down: no row of it
+        self.assertFalse(any(l.get('block') for l in out))
+
     def test_a_names_first_line_a_little_wider_than_its_second_is_no_banner(self):
         # ("Smokes" overhangs "Bonus" a little, and happens to sit centred on columns 2 to 4)
         lines = [line(200.0, [(74, 'Wick'), (117, 'Flame'), (172.6, 'Smokes'), (251, 'Burning')], True),
