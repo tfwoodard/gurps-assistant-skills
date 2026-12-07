@@ -322,8 +322,13 @@ heading set a little larger among the rows, a line's space above it at most,
 is a group heading; a name over two lines, its second set in, takes the cells on
 the second; a name set flush right over a column set flush right names it; one
 header word for each column, set closer together than the columns, names them in
-order, and a header naming every column but the first leaves the first unnamed
-(each said in the table's `header_read`); a sentence spaced as prose under the
+order, and a header naming every column but the first leaves the first unnamed;
+cells centred in their columns, a long one reaching past where the next
+column's long cells begin, so that no blank runs down between the columns, are
+read by parting each line at its own gaps, the lines with the most cells giving
+the columns (two names on one header line over what the blanks took for one
+column refuse that reading); a cell pushed right by a long cell before it,
+starting a gap after it, lines up (each said in the table's `how_read`); a sentence spaced as prose under the
 rows, with no mark, ends them and stays text (`notes_under_tables`); a header over
 lines keyed by a roll is left to the keyed-list reader; `convert_traits.py` uses it, for tables in the
 columns and for those on a tinted panel of their own) and `pdf_layout.py
