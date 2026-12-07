@@ -708,6 +708,7 @@ def block_fields(seg, labels, report, name):
 # --- tables set in the text, without rules ---------------------------------------------------
 
 ROW_LEADING = 1.4       # x the type size: lines further apart than this are not rows of one table
+HEADER_LEADING = 1.6    # ...or, for the first row, this far under the header (a header may have a little space under it)
 COLUMN_GAP = 0.5         # x the type size: the least width of the blank between two columns (a word space is about a quarter)
 ALIGN_TOLERANCE = 2.5    # points: how far a column's cells may stray from its common edge or centre
 PHRASE_GAP = 0.8         # x the type size: words of a header further apart than this are different phrases
@@ -814,13 +815,87 @@ def read_text_table(header, rows, empty=(), fold=None):
     return columns, cells, banners, failures
 
 
+def own_cells(words, size):
+    """A line's words in cells: parted wherever two words stand COLUMN_GAP x the type size apart
+    or more (a word space is about a quarter of it)."""
+    cells = []
+    for w in words:
+        if cells and w[1] - cells[-1][-1][2] < COLUMN_GAP * size:
+            cells[-1].append(w)
+        else:
+            cells.append([w])
+    return cells
+
+
+def cells_by_gaps(rows, size):
+    """Rows whose columns leave no blank running down the table, each line parted at its own gaps
+    (own_cells) -> (number of columns, each line's cells by column, column_of), or a failure in
+    words. Cells centred in their columns do this: a long one reaches across the blank beside a
+    short one in the next column, on another line.
+
+    The lines with the most cells give the columns, each of their cells in order a column's; at
+    least two lines must have that many. A line with fewer (a row's second line, carrying on some
+    of its cells) puts each cell in the column it stands under: the one whose cells' span holds its
+    middle, or the nearest. Its cells must go to different columns, in order, and none may reach
+    more than ALIGN_TOLERANCE into another column's span."""
+    split = [own_cells(l['words'], size) for l in rows]
+    n = max(len(s) for s in split)
+    full = [s for s in split if len(s) == n]
+    if n < 2 or len(full) < 2:
+        return 'its rows, each parted at its own gaps, give no two lines with as many cells as the most'
+    span = [(min(s[c][0][1] for s in full), max(s[c][-1][2] for s in full)) for c in range(n)]
+
+    def column_of(x):
+        return min(range(n), key=lambda c: (max(span[c][0] - x, 0, x - span[c][1]),
+                                            abs(x - (span[c][0] + span[c][1]) / 2)))
+
+    grid = []
+    for l, s in zip(rows, split):
+        if len(s) == n:
+            grid.append(s)
+            continue
+        cols = [column_of((cell[0][1] + cell[-1][2]) / 2) for cell in s]
+        if cols != sorted(set(cols)):
+            return f'a line\'s cells, parted at its own gaps, do not go to columns in order: {l["text"]!r}'
+        out = [[] for _ in range(n)]
+        for c, cell in zip(cols, s):
+            x0, x1 = cell[0][1], cell[-1][2]
+            if any(k != c and min(x1, span[k][1]) - max(x0, span[k][0]) > ALIGN_TOLERANCE for k in range(n)):
+                return f'a cell reaches across the cells of two columns: {" ".join(w[0] for w in cell)!r}'
+            out[c] = cell
+        grid.append(out)
+    return n, grid, column_of
+
+
 def read_grouped_table(header, rows, empty=(), fold=None, notes=None, parts_at=()):
     """read_text_table, for rows that may hold group headings: a heading line among them (a
     larger or bolder line, "Lamps" over the rows of lamps) is no row but starts a group. Returns
     its (columns, rows of cells, banners, failures, groups), each group {"before": the index of
-    the first row under it, "text": its words}. `notes`, a list, is given how the header was read
-    where the page left a column unnamed. `parts_at` gives x positions where the plan says two
-    columns part though the blank there is narrow; a row with a word across one fails the table."""
+    the first row under it, "text": its words}. `notes`, a list, is given how the table was read
+    where that was not plain: a column the page left unnamed, a cell pushed along by a long one.
+    `parts_at` gives x positions where the plan says two columns part though the blank there is
+    narrow; a row with a word across one fails the table.
+
+    When the columns the blanks give don't check out (or there are none), the rows are read again,
+    each line parted at its own gaps (cells_by_gaps). That reading is taken when it checks out,
+    by the same checks, and `notes` says so."""
+    # (a caller that keeps no notes gets no reading that needs one: see the header's rules)
+    first_notes = None if notes is None else []
+    found = _read_table(header, rows, empty, fold, first_notes, parts_at, by_gaps=False)
+    if found[3] and not parts_at:
+        gap_notes = None if notes is None else \
+            ['its rows leave no blank between some of its columns: each line was parted at its own gaps']
+        again = _read_table(header, rows, empty, fold, gap_notes, (), by_gaps=True)
+        if not again[3]:
+            found, first_notes = again, gap_notes
+    if notes is not None:
+        notes += first_notes
+    return found
+
+
+def _read_table(header, rows, empty, fold, notes, parts_at, by_gaps):
+    """read_grouped_table, its columns found by the blanks between them or (by_gaps) by each
+    line's own gaps."""
     headers = header if isinstance(header, list) else [header]
     size = headers[0]['size']
     shown = ' / '.join(h['text'] for h in headers)
@@ -866,39 +941,51 @@ def read_grouped_table(header, rows, empty=(), fold=None, notes=None, parts_at=(
                 start = None
         return sorted(set(found) | {x for x in parts_at if not any(abs(x - f) < COLUMN_GAP * size for f in found)})
 
-    tails = {}
-    seps = blanks(tails)
-    if not seps:
-        # No blank runs down the table: perhaps its last column is set flush right, and a long
-        # cell before it reaches past where a short one of its own begins.
-        tails = flush_right_tails(headers, rows, size, right)
-        if tails is None:
-            return [], [], [], ['its rows leave no blank column between them: it reads as one column'], []
+    if by_gaps:
+        found = cells_by_gaps(rows, size)
+        if isinstance(found, str):
+            return [], [], [], [found], []
+        ncols, grid, column_of = found
+    else:
+        tails = {}
         seps = blanks(tails)
-    ncols = len(seps) + 1 + bool(tails)
-    edges = [float('-inf')] + seps + [float('inf')]
-    tail_from = min((rows[i]['words'][k][1] for i, k in tails.items()), default=float('inf'))
+        if not seps:
+            # No blank runs down the table: perhaps its last column is set flush right, and a long
+            # cell before it reaches past where a short one of its own begins.
+            tails = flush_right_tails(headers, rows, size, right)
+            if tails is None:
+                return [], [], [], ['its rows leave no blank column between them: it reads as one column'], []
+            seps = blanks(tails)
+        ncols = len(seps) + 1 + bool(tails)
+        edges = [float('-inf')] + seps + [float('inf')]
+        tail_from = min((rows[i]['words'][k][1] for i, k in tails.items()), default=float('inf'))
 
-    def column_of(x):
-        if tails and x >= tail_from - ALIGN_TOLERANCE:
-            return ncols - 1
-        return next(i for i in range(len(seps) + 1) if edges[i] <= x < edges[i + 1])
+        def column_of(x):
+            if tails and x >= tail_from - ALIGN_TOLERANCE:
+                return ncols - 1
+            return next(i for i in range(len(seps) + 1) if edges[i] <= x < edges[i + 1])
 
-    def cells(i, l):
-        out = [[] for _ in range(ncols)]
-        for k, w in enumerate(l['words']):
-            if i in tails and k >= tails[i]:
-                out[-1].append(w)
-            else:
-                out[next(c for c in range(len(seps) + 1) if edges[c] <= (w[1] + w[2]) / 2 < edges[c + 1])].append(w)
-        return out
+        def cells(i, l):
+            out = [[] for _ in range(ncols)]
+            for k, w in enumerate(l['words']):
+                if i in tails and k >= tails[i]:
+                    out[-1].append(w)
+                else:
+                    out[next(c for c in range(len(seps) + 1)
+                             if edges[c] <= (w[1] + w[2]) / 2 < edges[c + 1])].append(w)
+            return out
 
-    grid = [cells(i, l) for i, l in enumerate(rows)]
+        grid = [cells(i, l) for i, l in enumerate(rows)]
     grid_all = grid                   # each line's cells, before rows over two lines are joined
     extent = []                       # each column's cells, from their leftmost edge to their rightmost
     for c in range(ncols):
         ws = [w for r in grid for w in r[c]]
+        # (every column read by its own gaps has cells: only one found by the blanks can have none)
         extent.append((min(w[1] for w in ws), max(w[2] for w in ws)) if ws else (edges[c], edges[c]))
+    # Each column's own part of its span: where columns found by their own gaps overlap (a long
+    # cell in one reaching past where the next column's long cells start), neither has it.
+    core = [(max(extent[c][0], extent[c - 1][1]) if c else extent[c][0],
+             min(extent[c][1], extent[c + 1][0]) if c + 1 < ncols else extent[c][1]) for c in range(ncols)]
 
     # --- the header: phrases, each a column's name or a banner over several ---------------------
     names = [[] for _ in range(ncols)]          # per column: (header line, words, x0, x1) of its name
@@ -918,7 +1005,7 @@ def read_grouped_table(header, rows, empty=(), fold=None, notes=None, parts_at=(
         spans = []
         for ph in phrases:
             x0, x1 = ph[0][1], ph[-1][2]
-            over = [c for c in range(ncols) if min(x1, extent[c][1]) - max(x0, extent[c][0]) >= 0.4 * size]
+            over = [c for c in range(ncols) if min(x1, core[c][1]) - max(x0, core[c][0]) >= 0.4 * size]
             # Names set close together, each starting where its column's cells start ("Rank
             # Examples" over a column of figures and one of examples), are each column's own.
             starts = [next((i for i, w in enumerate(ph) if abs(w[1] - extent[c][0]) <= ALIGN_TOLERANCE), None)
@@ -1006,6 +1093,7 @@ def read_grouped_table(header, rows, empty=(), fold=None, notes=None, parts_at=(
             _, a, b = max(runs)
             names[c].remove(name)
             banners.append({'text': name[1], 'from': a, 'to': b})
+    in_order = False
     columns = [' '.join(n[1] for n in parts) for parts in names]
     for b in banners:                          # a banner runs on over unnamed columns to its right
         while b['to'] + 1 < ncols and not columns[b['to'] + 1] and \
@@ -1017,13 +1105,22 @@ def read_grouped_table(header, rows, empty=(), fold=None, notes=None, parts_at=(
         if len(words) == ncols:
             # one word for each column, set closer together than the columns are ("Speed Cost"
             # over a column of points and one of figures far to the right): each names one, in order
-            columns, unnamed = [w[0] for w in words], []
+            columns, unnamed, in_order = [w[0] for w in words], [], True
             notes.append('its header gives one word for each column, set closer together than the columns: '
                          'read in order')
         elif unnamed == [0] and all(columns[1:]):
             # the page names every column but the first (a column of labels: "Within 1 minute")
             unnamed = []
             notes.append('its first column has no name over it, as printed')
+    # Two phrases on one line of the header over one column's cells, not read one to a column in
+    # order: the columns under them were taken for one (no blank runs between them, as cells
+    # centred in their columns can leave none).
+    for c in range(ncols if not in_order else 0):
+        for li in sorted({n[0] for n in names[c]}):
+            same = [n[1] for n in names[c] if n[0] == li]
+            if len(same) > 1:
+                failures.append(f'its header has {len(same)} names on one line over column {c + 1}: ' +
+                                ', '.join(repr(s) for s in same))
     for c in unnamed:
         failures.append(f'its header has no words over column {c + 1}: {shown!r}')
     if not any(columns):
@@ -1118,7 +1215,8 @@ def read_grouped_table(header, rows, empty=(), fold=None, notes=None, parts_at=(
             got = out_rows[i - 1][c - 1] if 1 <= i <= len(out_rows) and 1 <= c <= ncols else 'no such cell'
             failures.append(f'row {i}, column {c} is listed as printed blank, but it is not: {got!r}')
     for c in range(ncols):
-        col = [r[c] for r in grid if r[c]]
+        owners = [r for r in grid if r[c]]
+        col = [r[c] for r in owners]
         if len(col) < 2:
             continue
         # Where a cell can line up with the others: its left edge, its right edge, its centre, or
@@ -1137,6 +1235,20 @@ def read_grouped_table(header, rows, empty=(), fold=None, notes=None, parts_at=(
                 lines_[way] = best
         stray = [k for k in range(len(col))
                  if not any(abs(ways[way][k] - x) <= ALIGN_TOLERANCE for way, x in lines_.items())]
+        # A cell pushed along by a long cell before it in its row, which runs up to where the
+        # column's cells start, or past ("A very long lamp name" pushing its "2 hours" right):
+        # it starts a little right of their line, a column's gap or so after that cell.
+        if stray and c and 'left' in lines_:
+            def pushed(k):
+                before = owners[k][c - 1]
+                return bool(before) and before[-1][2] > lines_['left'] - COLUMN_GAP * size and \
+                    col[k][0][1] > lines_['left'] and col[k][0][1] - before[-1][2] <= 2 * size
+            for k in [k for k in stray if pushed(k)]:
+                stray.remove(k)
+                if notes is not None:
+                    notes.append(f'in column {c + 1} ({columns[c] or "no name"}), '
+                                 f'{" ".join(w[0] for w in col[k])!r} starts right of the column\'s line, after '
+                                 f'the long cell before it, which runs up to that line')
         if stray:
             texts = ', '.join(repr(' '.join(w[0] for w in col[k])) for k in stray[:4])
             failures.append(f'in column {c + 1} ({columns[c] or "no name"}), {texts} '
@@ -1162,7 +1274,7 @@ def table_block(headers, rows, report, where, title='', fold=None, empty=(), par
     if groups:
         note['groups'] = groups
     if header_notes:
-        note['header_read'] = header_notes
+        note['how_read'] = header_notes
     if empty:
         note['blank_as_printed'] = [list(c) for c in sorted(empty)]
     if banners:
@@ -1211,12 +1323,14 @@ def with_text_tables(lines, report, where, empty=()):
     not check out. One that fails a check is left as the lines it was and goes in the report's
     `errors`. `empty` lists the cells, [row, column], that the page prints blank in the entry's
     table."""
-    def follows(nxt, prev, first, header=False):
+    def follows(nxt, prev, first, header=False, under_header=False):
         # (a header's second line may be set as a heading, as its first is: "(tons) ST" under
-        # "Weight Total Example")
+        # "Weight Total Example"; the first row may sit a little further under the header than
+        # the rows under each other)
+        leading = HEADER_LEADING if under_header else ROW_LEADING
         return ((header or not nxt.get('heading')) and not nxt.get('block') and nxt['page'] == first['page'] and
                 nxt['column'] == first['column'] and nxt.get('box') == first.get('box') and
-                0 < nxt['baseline'] - prev['baseline'] <= ROW_LEADING * first['size'])
+                0 < nxt['baseline'] - prev['baseline'] <= leading * first['size'])
 
     def group_heading(lines, j, prev, first):
         # (set off by a line's space above it, at most)
@@ -1244,7 +1358,7 @@ def with_text_tables(lines, report, where, empty=()):
         # its rows: it and what follows stay text. A heading set a little larger than the rows,
         # with a row under it, is a group heading among them ("Lamps" over the rows of lamps).
         while j < len(lines) and not is_table_header(lines[j]) and \
-                (follows(lines[j], prev, l) or group_heading(lines, j, prev, l)) and \
+                (follows(lines[j], prev, l, under_header=not rows) or group_heading(lines, j, prev, l)) and \
                 not (lines[j].get('words') and TABLE_NOTE.match(lines[j]['words'][0][0])):
             rows.append(lines[j])
             prev = lines[j]
@@ -1366,4 +1480,50 @@ def with_keyed_lists(lines, report, where, vocab=None):
                                                      'keys': block['keys']})
         out.append(merge_lines([x for run in items for x in run], block))
         i = j
+    return out
+
+
+# --- names set in columns ------------------------------------------------------------------------
+
+def with_name_columns(lines, report, where, specs):
+    """Lines -> the same lines with each run of names set in columns, with no header, as one line
+    carrying a list block (a list of spells in three columns, alphabetical down each). `specs`
+    are the plan's for this entry: {"page", "first": the opening words of the run's first line,
+    "lines": how many lines it runs}. Each line is parted at its own gaps (own_cells); every line
+    must give as many names as the first, each column's names must share a left edge, and the
+    lines must stand one under another at the text's leading. The names are read down each column
+    in turn, and the list is noted in the report's `name_columns`. A run not found, or one that
+    fails a check, is an error, and its lines are left as they were."""
+    out = list(lines)
+    for spec in specs:
+        at = next((k for k, l in enumerate(out) if l['page'] == spec['page'] and not l.get('block') and
+                   plain(l['text']).startswith(spec['first'])), None)
+        shown = f'{where} (p{spec["page"]}): the names in columns from {spec["first"]!r}'
+        if at is None:
+            report['errors'].append(f'{shown}: no such line')
+            continue
+        run = out[at:at + spec['lines']]
+        cells = [own_cells(l['words'], l['size']) for l in run]
+        n = len(cells[0])
+        problems = []
+        if len(run) < spec['lines'] or n < 2:
+            problems.append(f'{len(run)} lines of {n} names, where the plan says {spec["lines"]} lines in columns')
+        problems += [f'line {k + 1} gives {len(c)} names, not {n}: {run[k]["text"]!r}' for k, c in enumerate(cells)
+                     if len(c) != n]
+        problems += [f'line {k + 1} is not under the one before it: {run[k]["text"]!r}' for k in range(1, len(run))
+                     if (run[k]['page'], run[k]['column'], run[k].get('box')) !=
+                     (run[0]['page'], run[0]['column'], run[0].get('box')) or
+                     not 0 < run[k]['baseline'] - run[k - 1]['baseline'] <= ROW_LEADING * run[0]['size']]
+        if not problems:
+            for c in range(n):
+                edges = [cs[c][0][1] for cs in cells]
+                if max(edges) - min(edges) > ALIGN_TOLERANCE:
+                    problems.append(f'the names of column {c + 1} do not share a left edge')
+        if problems:
+            report['errors'].append(f'{shown} were not read: ' + '; '.join(problems))
+            continue
+        items = [' '.join(w[0] for w in cs[c]) for c in range(n) for cs in cells]
+        report.setdefault('name_columns', []).append({'entry': where, 'page': spec['page'], 'columns': n,
+                                                      'names': len(items)})
+        out[at:at + len(run)] = [merge_lines(run, {'type': 'list', 'ordered': False, 'items': items})]
     return out

@@ -263,5 +263,74 @@ class TablesAcrossThePageTest(unittest.TestCase):
         self.assertFalse(any('pane. A bar' in t for _, t in boxed))
 
 
+def draw_untinted_table_page(path):
+    """Tables across the top and the foot of a page in two columns, with no tint: their long
+    middle cells run across the gutter between the columns of text between them."""
+    c = canvas.Canvas(path, pagesize=A4)
+    w, h = A4
+
+    def table(top):
+        c.setFont('Helvetica-BoldOblique', 9)
+        for x, t in ((55, 'Lamp'), (230, 'Where It Stands'), (430, 'Cost')):
+            c.drawString(x, h - top, t)
+        c.setFont('Helvetica', 9)
+        for k, (name, place) in enumerate((('Brass Lamp', 'On the end of the long quay'),
+                                           ('Tin Lantern', 'Over the gate of the old fort'),
+                                           ('Glass Beacon', 'High on the point by the cliffs'),
+                                           ('Copper Lamp', 'At the head of the west pier'),
+                                           ('Iron Brazier', 'Along the top of the sea wall'),
+                                           ('Horn Lantern', 'Aboard the night ferry'))):
+            y = h - top - 11 - 11 * k
+            c.drawString(55, y, name)
+            c.drawString(230, y, place)
+            c.drawString(430, y, f'${10 * (k + 1)}')
+    table(80)                                                     # rows down to 146
+    # (lines of words of differing lengths: the same line over and over leaves blanks between its
+    # words all the way down, which are taken for gutters)
+    left = ['Keepers trim the wicks at dusk and at dawn.', 'Every keeper carries a tinderbox and spare wick,',
+            'and a lamp that is kept full of the good oil for', 'the long nights of the winter storms on the coast.']
+    right = ['Gulls circle the tower all day and all night.', 'The supply boat calls once a month with oil,',
+             'flour, salt, candles and letters from the town;', 'in a storm it waits in the harbour for the calm.']
+    for k in range(12):                                           # 180 to 301
+        c.drawString(50, h - 180 - 11 * k, left[k % 4])
+        c.drawString(310, h - 180 - 11 * k, right[k % 4])
+    table(340)                                                    # rows down to 406
+    c.showPage()
+    c.save()
+
+
+@unittest.skipUnless(HAVE_LIBS, 'reportlab is needed to draw the fixture PDF')
+class UntintedTableAcrossThePageTest(unittest.TestCase):
+    """--tables-across: the plan places a table across the page that has no tint to find it by."""
+    layout = TablesAcrossThePageTest.layout
+
+    def run_layout(self, *extra):
+        with tempfile.TemporaryDirectory() as d:
+            pdf, out = os.path.join(d, 'page.pdf'), os.path.join(d, 'layout.json')
+            draw_untinted_table_page(pdf)
+            return subprocess.run([sys.executable, os.path.join(SCRIPTS, 'pdf_layout.py'), pdf, '--pages', '1',
+                                   '--out', out, '--boxes', *extra], capture_output=True, text=True)
+
+    def test_unplaced_its_cells_hide_the_gutter_and_the_columns_run_together(self):
+        doc = self.layout(draw_untinted_table_page)
+        self.assertTrue(any('at dawn. Gulls' in l['text'] for l in doc['lines']))
+
+    def test_placed_its_lines_are_read_whole_and_the_columns_under_it_in_turn(self):
+        doc = self.layout(draw_untinted_table_page, '--tables-across', '1=75,150', '1=335,410')
+        self.assertEqual(len(doc['gutters']['1']), 1)
+        lines = [(l['column'], l['text']) for l in doc['lines']]
+        self.assertEqual([c for c, t in lines if '$' in t], ['full'] * 12)
+        self.assertIn(('full', 'Glass Beacon High on the point by the cliffs $30'), lines)
+        text = [(c, t) for c, t in lines if '$' not in t and t != 'Lamp Where It Stands Cost']
+        self.assertEqual([c for c, _ in text], ['left'] * 12 + ['right'] * 12)
+        self.assertEqual(text[0][1], 'Keepers trim the wicks at dusk and at dawn.')
+        self.assertEqual(text[12][1], 'Gulls circle the tower all day and all night.')
+
+    def test_a_place_with_no_lines_in_it_is_an_error(self):
+        r = self.run_layout('--tables-across', '1=600,650')
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn('p1 600-650', r.stderr)
+
+
 if __name__ == '__main__':
     unittest.main()

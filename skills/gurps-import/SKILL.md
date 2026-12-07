@@ -157,6 +157,20 @@ PDF or anything read from it into the repo.
    - Without an option: a raised mark (™) touching a title's last letter ends the
      title's line; and where the face changes (italics into roman) a gap narrower
      than a word space parts words, for books that leave the space out there.
+   - Without an option: a space the text layer holds under a word's first letter (a book
+     that left a break point before each hyphenated word: "l ong-term") takes no room and
+     parts nothing; a table's first row may sit a little further under its header (1.6 × the
+     type size) than its rows sit under each other. A chapter converted again keeps its
+     `labelled_under` entries' names: what the library holds from that chapter is no other entry.
+     A trait list's header row may be set in bold italics at the text's size, as a text table's
+     is; a list that prints no page at all (counts worked out from another book) takes the
+     plan's `no_page_column`.
+   - A text table whose cells are centred in their columns, so that no blank runs down
+     between two of them, is read by each line's own gaps without an option (said in its
+     `how_read`). A table set across the page with no tint, which hides the gutters, is
+     placed by the plan's layout `tables_across` (PAGE=TOP,BOTTOM, its first and last
+     baselines). Trait names printed after a word for what they are ("New Spell: ...")
+     are read by the list's `prefixes`, each its own kind of trait.
 2. Check it's the chapter it should be: its first heading matches the chapter
    list. If not, say so and stop.
 3. Look at a few pages with `--text` and at the page images where the layout is
@@ -314,8 +328,13 @@ heading set a little larger among the rows, a line's space above it at most,
 is a group heading; a name over two lines, its second set in, takes the cells on
 the second; a name set flush right over a column set flush right names it; one
 header word for each column, set closer together than the columns, names them in
-order, and a header naming every column but the first leaves the first unnamed
-(each said in the table's `header_read`); a sentence spaced as prose under the
+order, and a header naming every column but the first leaves the first unnamed;
+cells centred in their columns, a long one reaching past where the next
+column's long cells begin, so that no blank runs down between the columns, are
+read by parting each line at its own gaps, the lines with the most cells giving
+the columns (two names on one header line over what the blanks took for one
+column refuse that reading); a cell pushed right by a long cell before it,
+starting a gap after it, lines up (each said in the table's `how_read`); a sentence spaced as prose under the
 rows, with no mark, ends them and stays text (`notes_under_tables`); a header over
 lines keyed by a roll is left to the keyed-list reader; `convert_traits.py` uses it, for tables in the
 columns and for those on a tinted panel of their own) and `pdf_layout.py

@@ -72,7 +72,9 @@ into bands above and below it; a band whose words show more columns than the pag
 over the panel, two under it) is read in its own, and `image_notes` says so. A heading set
 across the columns, below other text, parts the page the same way: the columns above it end
 there and start again under it (an appendix whose sections each open with a heading across
-the page).
+the page). A table set across the page on stripes of tint is read as whole lines, and the
+gutters are found from the text around it; one with no tint is placed by the plan
+(--tables-across) and read the same way.
 `image_notes` lists each one set aside, and any mask that couldn't be read.
 A drop capital (a letter twice the size of the text beside it, set into the
 lines below its paragraph's first) is moved to the start of that first line and
@@ -104,6 +106,8 @@ ONE_COLUMN_BOXES = set()                 # ids of panels read as one column, wha
 PANELS = {}                              # printed page -> panels the PDF doesn't mark, as the plan gives them (--panels)
 CAPTIONS = {}                            # printed page -> pictures' captions, as the plan gives them (--captions)
 CAPTIONS_FOUND = set()                   # (page, text) of each caption found
+TABLES_ACROSS = {}                       # printed page -> untinted tables across it, (top, bottom) (--tables-across)
+TABLES_ACROSS_FOUND = set()              # (page, top, bottom) of each that held words
 REPLACE_CHARS = {}                      # characters a book's fonts give wrongly -> what the page prints (--replace-chars)
 CHARS_REPLACED = collections.Counter()
 # A glyph whose font gives no character for it comes through as "(cid:129)". It is almost always
@@ -257,11 +261,15 @@ a little off the line joins the line it touches."""
                 # A space the next glyph is printed over, starting where it starts, takes no room
                 # on the page: a leftover in the text layer ("lantern" / " " / "light", where a line
                 # was broken once and set again), not a break between words.
-                # (The glyph over it may sort before it or after it.)
+                # (The glyph over it may sort before it or after it.) So does one under the glyph a
+                # word has just started with, after a space of its own ("a " / "r" over " " /
+                # "eady-made": a book that left a break point before each hyphenated word).
                 over = [k for k in kept[max(0, n - 3):n + 4] if not k['text'].isspace() and
                         abs(k['x0'] - c['x0']) < 0.3 * max(c['x1'] - c['x0'], 0.5)]
                 before = [k for k in kept[:n] if not k['text'].isspace() and all(k is not o for o in over)]
                 if cur and over and before and abs(over[0]['x0'] - before[-1]['x1']) < 0.1 * c['size']:
+                    continue
+                if cur and any(o is cur[-1] for o in over):
                     continue
                 if cur:
                     groups.append((b, cur))
@@ -746,12 +754,13 @@ def banded_panels(page, given=()):
     return out
 
 
-def table_rows(page, words, boxes):
+def table_rows(page, words, boxes, given=(), page_no=None):
     """Words in the rows of a table set across the page, outside any box: the table's tinted rows
     are thick strokes, three or more one above another, each wider than half the page. Its rows,
     from a few lines above the first stroke (its title, header and first group) to a line below
     the last, are read as whole lines, so the gaps between its columns are not taken for the
-    page's gutters. Returns the ids of those words."""
+    page's gutters. So are the lines of the tables the plan places on the page (`given`: (top,
+    bottom) baselines; --tables-across). Returns the ids of those words, and each table's region."""
     bands = [l for l in tint_bands(page) if l['x1'] - l['x0'] > 0.5 * page.width and
              not any(b[0] - 2 <= l['x0'] and l['x1'] <= b[2] + 2 and b[1] <= l['top'] <= b[3] for b in boxes)]
     stacks = collections.defaultdict(list)
@@ -787,6 +796,18 @@ def table_rows(page, words, boxes):
         out |= took
         regions.append((x0, x1, bottom, line, max(b['bottom'] for b in stack) + b_w / 2,
                         min(b['top'] for b in stack) - b_w / 2))
+    # Tables across the page with no tint to find them by: the plan says where (`given`, as
+    # (top, bottom), the baselines of their first and last lines). Every line there is read whole.
+    for top, bottom in given:
+        inside = [w for w in words if top <= w['baseline'] <= bottom]
+        if not inside:
+            continue
+        TABLES_ACROSS_FOUND.add((page_no, top, bottom))
+        sizes = sorted(max(c['size'] for c in w['chars']) for w in inside)
+        last = max(w['baseline'] for w in inside)
+        out |= {id(w) for w in inside}
+        regions.append((min(w['x0'] for w in inside), max(w['x1'] for w in inside), last, 1.2 * sizes[len(sizes) // 2],
+                        last, min(w['top'] for w in inside)))
     return out, regions
 
 
@@ -1367,7 +1388,7 @@ def page_lines(page, page_no, icon_fonts=(), marks=None, shapes=None, regions=No
     # A table set across the page hides the gutters with its rows; the text around it shows them.
     # Its notes, under it, cross them too, so the lines directly under a table are left out of
     # the search; which of them are notes is settled once the gutters are known.
-    full_rows, table_regions = table_rows(page, body, boxes)
+    full_rows, table_regions = table_rows(page, body, boxes, TABLES_ACROSS.get(page_no, ()), page_no)
     hidden = full_rows | {id(w) for run in under_tables(body, table_regions, full_rows) for _, ws in run for w in ws}
     gutters = gutters_under_a_standfirst([w for w in body if id(w) not in hidden and w['top'] >= page.height * MARGIN_TOP and
                                           w['bottom'] <= page.height * (1 - MARGIN_BOTTOM) and
@@ -1614,10 +1635,30 @@ def panel_specs(specs):
     return out
 
 
+def tables_across_specs(specs):
+    """--tables-across values -> {printed page: [(top, bottom)...]}: "255=89,217", the baselines of
+    a table's first and last lines in points from the top; a page can be named more than once."""
+    out = {}
+    for s in specs:
+        page, _, ys = s.partition('=')
+        try:
+            span = tuple(float(y) for y in ys.split(','))
+            p = int(page)
+        except ValueError:
+            span, p = (), 0
+        if len(span) != 2 or not span[0] < span[1]:
+            sys.exit(f'--tables-across {s}: write PAGE=TOP,BOTTOM')
+        out.setdefault(p, []).append(span)
+    return out
+
+
 def read(pdf_path, first, last, offset, icon_fonts=(), boxes=False, icon_text=None, margin_lines=(),
          aside_fonts=(), icons_alone=False, replace_chars=None, not_boxes=(), usual_gutters=None, set_gutters=None,
-         band_pages=(), sheet_pages=(), one_column_boxes=(), panels=None, captions=None):
+         band_pages=(), sheet_pages=(), one_column_boxes=(), panels=None, captions=None, tables_across=None):
     CASE_FIXED.clear()
+    TABLES_ACROSS.clear()
+    TABLES_ACROSS.update(tables_across or {})
+    TABLES_ACROSS_FOUND.clear()
     PANELS.clear()
     PANELS.update(panels or {})
     CAPTIONS.clear()
@@ -1709,6 +1750,8 @@ def read(pdf_path, first, last, offset, icon_fonts=(), boxes=False, icon_text=No
             'sheets': sheets,
             'captions_not_found': [{'page': p, 'text': t} for p, ts in sorted(CAPTIONS.items()) for t in ts
                                    if (p, t) not in CAPTIONS_FOUND],
+            'tables_across_not_found': [{'page': p, 'top': t, 'bottom': b} for p, spans in sorted(TABLES_ACROSS.items())
+                                        for t, b in spans if (p, t, b) not in TABLES_ACROSS_FOUND],
             'chars_replaced': {f'{k}={REPLACE_CHARS[k]}': n for k, n in CHARS_REPLACED.items()},
             'unmapped_glyphs': [{'glyph': g, 'font': f, 'count': len(ps), 'first_page': ps[0]}
                                 for (g, f), ps in sorted(UNMAPPED.items())]}
@@ -1760,6 +1803,11 @@ def main(argv=None):
     ap.add_argument('--panels', nargs='*', default=[], metavar='PAGE=X0,TOP,X1,BOTTOM',
                     help='panels the PDF draws nothing to mark (a white panel on a white ground), by printed '
                          'page and place in points from the top left: read with --boxes like any other')
+    ap.add_argument('--tables-across', nargs='*', default=[], metavar='PAGE=TOP,BOTTOM',
+                    help='tables set across the page with no tint to find them by, by printed page and the '
+                         'baselines of their first and last lines in points from the top ("255=89,217"): their '
+                         'lines are read whole, and the gutters found from the text around them; one with no '
+                         'lines there is an error')
     ap.add_argument('--captions', nargs='*', default=[], metavar='PAGE=TEXT',
                     help='pictures\' captions, by printed page and text as printed ("4=Tide Lantern"): read on '
                          'their own, after the page\'s lines, and carrying `caption`; one not found on its '
@@ -1794,7 +1842,10 @@ def main(argv=None):
                set_gutters(a.set_gutters),
                {p for r in a.band_pages for p in range(parse_pages(r)[0], parse_pages(r)[1] + 1)},
                {p for r in a.sheet_pages for p in range(parse_pages(r)[0], parse_pages(r)[1] + 1)}, a.one_column_boxes,
-               panel_specs(a.panels), caption_specs(a.captions))
+               panel_specs(a.panels), caption_specs(a.captions), tables_across_specs(a.tables_across))
+    if doc['tables_across_not_found']:
+        sys.exit('tables across the page with no lines where they are placed (--tables-across): ' +
+                 '; '.join(f'p{t["page"]} {t["top"]:g}-{t["bottom"]:g}' for t in doc['tables_across_not_found']))
     if doc['captions_not_found']:
         sys.exit('captions not found on their pages (--captions): ' +
                  '; '.join(f'p{c["page"]} {c["text"]!r}' for c in doc['captions_not_found']))

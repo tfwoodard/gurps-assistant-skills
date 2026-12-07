@@ -105,6 +105,17 @@ class LabelledUnderTest(unittest.TestCase):
                          ['Aware (Fog Sight)', 'Aware (Tide Sense)', 'Glow (Lamp Gifts)'])
         self.assertEqual(len(self.report['labelled_under']), 4)
 
+    def test_what_the_library_holds_from_this_chapter_itself_is_no_other_entry(self):
+        # the chapter written once and converted again: its own modifiers keep their names
+        taken = {'modifiers': {'deep': ('ML', 'ch2'), 'aware-tide-sense': ('ML', 'ch2'), 'glow': ('ML1', 'ch2')}}
+        entries, report = convert_traits.convert_chapter(notes(), json.loads(json.dumps(PLAN)), taken)
+        by = {f'{c}/{e["slug"]}': e for c, e in entries}
+        self.assertEqual(report['errors'], [])
+        self.assertEqual(by['modifiers/deep']['name'], 'Deep')
+        self.assertNotIn('printed_name', by['modifiers/deep']['fields'])
+        self.assertEqual(sorted(x['name'] for x in report['labelled_renamed']),
+                         ['Aware (Fog Sight)', 'Aware (Tide Sense)', 'Glow (Lamp Gifts)'])
+
     def test_a_heading_the_plan_names_that_no_entry_has_is_an_error(self):
         plan = json.loads(json.dumps(PLAN))
         plan['labelled_under']['headings']['New Special Modifiers'] = 'modifier'

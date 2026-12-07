@@ -26,7 +26,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 LISTS = {'icon_fonts': '--icon-fonts', 'icon_text': '--icon-text', 'aside_fonts': '--aside-fonts',
          'replace_chars': '--replace-chars', 'margin_lines': '--margin-lines', 'not_boxes': '--not-boxes',
          'usual_gutters': '--usual-gutters', 'set_gutters': '--set-gutters', 'band_pages': '--band-pages', 'sheet_pages': '--sheet-pages',
-         'one_column_boxes': '--one-column-boxes', 'panels': '--panels', 'captions': '--captions'}
+         'one_column_boxes': '--one-column-boxes', 'panels': '--panels', 'captions': '--captions',
+         'tables_across': '--tables-across'}
 FLAGS = {'boxes': '--boxes', 'icons_alone': '--icons-alone'}
 
 

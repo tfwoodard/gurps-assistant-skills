@@ -82,7 +82,9 @@ take a `category` ("tables", for a section that is a reference table, with `fiel
 `printed_name`). A box that carries on an entry on the next page, under its title again, says
 `continues` with that entry's ref: its text goes on at the end of it. `hanging_lists` names entries
 whose text is items set with hanging indents and no label style ("Wet wick: -2", its later lines set
-in): each item is a paragraph (entry_text.hanging_items). A list's `traits`
+in): each item is a paragraph (entry_text.hanging_items). `name_columns` ([{entry, page, first,
+lines}]) names runs of names set in columns with no header (a list of spells in three columns):
+each is read as a list, down each column in turn, with checks (entry_text.with_name_columns). A list's `traits`
 can also say:
 
   * `"line": "skill"` when the line under a name is an attribute and a difficulty ("IQ/Hard"), and
@@ -110,7 +112,12 @@ can also say:
     "See ..." line and no cost: the line is its `see`. A pointer whose write-up has its name in the
     chapter (a group's trait) takes the slug `<slug>-list` and `adds-to` the write-up; the report's
     `pointers` lists every one;
-  * `"line": "points"` for a template's point total, read into `points`.
+  * `"line": "points"` for a template's point total, read into `points`;
+  * `"prefixes": {"New Spell:": {...}}` for names printed after a word for what they are ("New
+    Spell: Call Heron", "New Flaw/Gift: Fickle Tide"): such a name is read without it (the name as
+    printed stays in `printed_name`), as the trait its spec says, which stands over the list's own
+    (`category`, `kind`, `line`, `labels`, `no_cost_line`...); `{}` keeps the list's. The report's
+    `prefixed_names` lists each. Headings of the section's text among them go in `not_traits`.
 
 A section can be a list of creatures instead: `"creatures": {"kind": "animal", "name_size": 10.9,
 "group_size": 13.9}`. A heading at either size whose text holds a stat line ("ST 4; DX 14; ...",
@@ -158,7 +165,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from entry_text import (FOOTNOTE_MARK, SMALL_WORDS, blocks_from_lines, fix_case, hanging_items,  # noqa: E402
-                        is_table_header, join_lines,
+                        is_table_header, join_lines, with_name_columns,
                         mark_paragraphs, marked, plain, slugify, table_block, vocabulary, with_keyed_lists,
                         with_text_tables)
 from render_entry import render  # noqa: E402
@@ -338,6 +345,7 @@ def convert_chapter(layout, plan, taken=None, words=None, dictionary=None, skill
     entries = list(table_entries)           # (category, entry)
     pointer_entries = []                    # (category, entry): a name over a "See ..." line
     used_hanging = set()
+    used_name_columns = set()               # ids of the plan's name_columns whose entry was read
 
     def add(category, name, first, section, fields, content_lines, level, base_size, extra=None):
         where = f'{category}/{slugify(name)}'
@@ -351,6 +359,10 @@ def convert_chapter(layout, plan, taken=None, words=None, dictionary=None, skill
         if where in plan.get('hanging_lists', []):
             hanging_items(content_lines)
             used_hanging.add(where)
+        columns = [s for s in plan.get('name_columns', []) if s['entry'] == where]
+        if columns:
+            content_lines = with_name_columns(content_lines, report, where, columns)
+            used_name_columns.update(id(s) for s in columns)
         content_lines = with_text_tables(content_lines, report, where,
                                          [tuple(c) for c in plan.get('blank_cells', {}).get(where, [])])
         content_lines = with_keyed_lists(content_lines, report, where, vocab)
@@ -551,7 +563,9 @@ def convert_chapter(layout, plan, taken=None, words=None, dictionary=None, skill
         elif not head[0].get('synthetic'):          # (a name the plan gave a panel is no printed heading)
             report['left_out'].append({'page': head[0]['page'], 'text': title_printed,
                                        'why': 'a heading with nothing under it but other entries'})
+        list_spec = t
         for m, j in enumerate(starts):
+            t = list_spec
             name_run = inner[j][1]
             member_cost = []
             if j in member_at:
@@ -568,6 +582,15 @@ def convert_chapter(layout, plan, taken=None, words=None, dictionary=None, skill
                 report['errors'].append(f'p{page}: {printed!r}: words after the type icons; if this is not a '
                                         f'trait\'s name, list it in the plan\'s not_traits')
                 continue
+            # A name printed after a word for what it is ("New Spell: Call Heron"): read without it,
+            # as the trait the list's `prefixes` says it is (its spec over the list's own).
+            prefix = next((p_ for p_ in t.get('prefixes', {}) if name.startswith(p_) and name[len(p_):].strip()), None)
+            with_prefix = name
+            if prefix:
+                t = dict(list_spec, **t['prefixes'][prefix])
+                name = name[len(prefix):].strip()
+                report.setdefault('prefixed_names', []).append({'page': page, 'printed': with_prefix, 'name': name,
+                                                                'category': t['category'], 'kind': t['kind']})
             # marks a list prints after a name (a dagger for "takes a specialty", /TL for a
             # skill that differs by tech level): fields of their own, and off the name
             marked_as = {field: False for field in t.get('marks', {}).values()}
@@ -576,7 +599,7 @@ def convert_chapter(layout, plan, taken=None, words=None, dictionary=None, skill
                 mk = next(x for x in t['marks'] if bare.endswith(x))
                 marked_as[t['marks'][mk]] = True
                 bare = bare[:-len(mk)].rstrip()
-            as_printed, name = name, bare
+            as_printed, name = with_prefix, bare
             printed_name, key = name, rename_key(page, name, title)
             if key and renames[key].get('size') and not near(name_run[0]['size'], renames[key]['size']):
                 key = None                        # the rename names the other of a name (a group's, set larger)
@@ -992,9 +1015,14 @@ def convert_chapter(layout, plan, taken=None, words=None, dictionary=None, skill
             owner['content'] = keep
         # A name two of them share, or one the chapter or the library gives another entry of the
         # category, is a different modifier of each trait: named with the trait ("Aware
-        # (Channeling)"), as printed in `printed_name`.
+        # (Channeling)"), as printed in `printed_name`. (What the library holds from this chapter
+        # itself, written before, is no other entry: the chapter is being converted again.)
+        def elsewhere(held):
+            other, other_chapter = held if isinstance(held, tuple) else (held, None)
+            return (other, other_chapter) != (source, chapter)
         count = collections.Counter(e['name'] for _, _, e in made)
-        others = {e['slug'] for c, e in entries if c == under['category']} | set(taken.get(under['category'], {}))
+        others = {e['slug'] for c, e in entries if c == under['category']} | \
+            {s for s, held in taken.get(under['category'], {}).items() if elsewhere(held)}
         for _, owner, e in made:
             if count[e['name']] > 1 or e['slug'] in others:
                 e['fields']['printed_name'] = e['name']
@@ -1107,6 +1135,9 @@ def convert_chapter(layout, plan, taken=None, words=None, dictionary=None, skill
             report['errors'].append(f'plan entry {ref} matches no entry of the chapter')
     for ref in set(plan.get('hanging_lists', [])) - used_hanging:
         report['errors'].append(f'plan hanging_lists: {ref} matches no entry of the chapter')
+    for spec in plan.get('name_columns', []):
+        if id(spec) not in used_name_columns:
+            report['errors'].append(f'plan name_columns: {spec["entry"]} matches no entry of the chapter')
     # filled-in character sheets (the layout's `sheets`): each read into the entry the plan names
     attach_sheets(out, plan, layout, report)
     for category, _ in out:

@@ -14,14 +14,14 @@ import entry_text  # noqa: E402
 SIZE = 9.5
 
 
-def line(y, cells, bold_italic=False, column='left', page=10):
+def line(y, cells, bold_italic=False, column='left', page=10, space=0.5):
     """A line whose words are given with their left edges: [(x0, 'text'), ...]. A word is half
-    its type size wide per letter."""
+    its type size wide per letter, and the space between words `space` x the type size."""
     words = []
     for x, text in cells:
         for w in text.split(' '):
             words.append([w, x, x + 0.5 * SIZE * len(w)])
-            x += 0.5 * SIZE * (len(w) + 1)
+            x += 0.5 * SIZE * len(w) + space * SIZE
     text = ' '.join(w[0] for w in words)
     return {'page': page, 'column': column, 'baseline': y, 'top': y - SIZE, 'x0': words[0][1], 'x1': words[-1][2],
             'text': text, 'size': SIZE, 'bold': bold_italic, 'italic': bold_italic, 'font': 'Test',
@@ -513,6 +513,18 @@ class TextTableTest(unittest.TestCase):
         self.assertEqual(block['rows'], [['1', '+1'], ['2', '+2'], ['1', '+1'], ['2', '+2'], ['10', '+10']])
         self.assertEqual(block['groups'], [{'before': 0, 'text': 'Even'}, {'before': 2, 'text': 'Steep'}])
 
+    def test_the_first_row_may_sit_a_little_further_under_the_header_than_rows_under_each_other(self):
+        def lines(first_gap):
+            return [line(200.0, [(70, 'Wick'), (140, 'Hours')], True),
+                    line(200.0 + first_gap, [(70, 'Reed'), (140, '1')]),
+                    line(211.0 + first_gap, [(70, 'Cord'), (140, '2')]),
+                    line(222.0 + first_gap, [(70, 'Rush'), (140, '3')])]
+        out, report = self.read(lines(1.5 * SIZE))
+        self.assertEqual(report['errors'], [])
+        self.assertEqual(out[0]['block']['rows'], [['Reed', '1'], ['Cord', '2'], ['Rush', '3']])
+        out, _ = self.read(lines(1.7 * SIZE))                    # further down: no row of it
+        self.assertFalse(any(l.get('block') for l in out))
+
     def test_a_names_first_line_a_little_wider_than_its_second_is_no_banner(self):
         # ("Smokes" overhangs "Bonus" a little, and happens to sit centred on columns 2 to 4)
         lines = [line(200.0, [(74, 'Wick'), (117, 'Flame'), (172.6, 'Smokes'), (251, 'Burning')], True),
@@ -545,7 +557,7 @@ class HeaderAndFootTest(unittest.TestCase):
                                  line(222.0, [(66, '2 wicks'), right(200, '1,000')])])
         self.assertEqual(report['errors'], [])
         self.assertEqual(out[0]['block']['columns'], ['Wicks', 'Cost'])
-        self.assertIn('read in order', report['tables'][0]['header_read'][0])
+        self.assertIn('read in order', report['tables'][0]['how_read'][0])
 
     def test_a_first_column_with_no_name_over_it_is_read_as_printed(self):
         out, report = self.read([line(200.0, [(140, 'Cost'), (180, 'Penalty')], True),
@@ -553,7 +565,7 @@ class HeaderAndFootTest(unittest.TestCase):
                                  line(222.0, [(60, 'Within an hour'), (145, '6'), (184, '-1')])])
         self.assertEqual(report['errors'], [])
         self.assertEqual(out[0]['block']['columns'], ['', 'Cost', 'Penalty'])
-        self.assertEqual(report['tables'][0]['header_read'], ['its first column has no name over it, as printed'])
+        self.assertEqual(report['tables'][0]['how_read'], ['its first column has no name over it, as printed'])
 
     def test_a_name_over_two_lines_its_second_set_in_takes_the_cells_on_it(self):
         out, report = self.read([line(200.0, [(60, 'Reach'), (150, 'Cost')], True),
@@ -661,6 +673,88 @@ class PartsAtTest(unittest.TestCase):
         _, _, failures = self.read(parts_at=[120.0])
         self.assertIn("the plan parts columns at x=120.0, but a row has a word there: 'Harpoon 2d+1(2)ex 3 50'",
                       failures)
+
+
+SPACE = 0.25        # a word space as a book sets one: a quarter of the type size
+
+
+def width(text):
+    return 0.5 * SIZE * len(text.replace(' ', '')) + SPACE * SIZE * text.count(' ')
+
+
+def centred(mid, text):
+    """(x0, text) for text centred on mid, its words a book's word space apart."""
+    return (mid - width(text) / 2, text)
+
+
+def tight(y, cells, bold_italic=False):
+    return line(y, cells, bold_italic, space=SPACE)
+
+
+class OwnGapsTest(unittest.TestCase):
+    """Cells centred in their columns, where a long one in one column reaches past where a long one
+    in the next begins, on another line: no blank runs down the table between those columns, so
+    each line is parted at its own gaps."""
+    HEADER = [(60, 'Wick'), centred(200, 'Colour'), (260, 'Hours')]
+    ROWS = [[(60, 'Reed'), centred(200, 'Bright Yellow Green'), (260, '2')],      # from 157 to 243
+            [(60, 'Cord wick of the long kind'), centred(200, 'Red'), (260, '8')],  # from 60 to 172
+            [(60, 'Moss'), centred(200, 'White'), (260, '3')]]
+
+    def lines(self, rows=None):
+        return [tight(200.0, self.HEADER, True)] + [tight(211.0 + 11 * i, r) for i, r in enumerate(rows or self.ROWS)]
+
+    def read(self, lines):
+        report = {'errors': [], 'questions': []}
+        return entry_text.with_text_tables(lines, report, 'rules/wicks'), report
+
+    def test_each_line_parted_at_its_own_gaps_gives_the_columns(self):
+        out, report = self.read(self.lines())
+        self.assertEqual(report['errors'], [])
+        block = out[0]['block']
+        self.assertEqual(block['columns'], ['Wick', 'Colour', 'Hours'])
+        self.assertEqual(block['rows'], [['Reed', 'Bright Yellow Green', '2'], ['Cord wick of the long kind', 'Red', '8'],
+                                         ['Moss', 'White', '3']])
+        self.assertIn('each line was parted at its own gaps', report['tables'][0]['how_read'][0])
+
+    def test_the_blanks_alone_would_take_two_columns_for_one_under_two_names(self):
+        lines = self.lines()
+        # (the old reading: the first two columns as one, all its cells starting at its left edge)
+        _, _, _, failures, _ = entry_text._read_table(lines[0], lines[1:], (), None, [], (), by_gaps=False)
+        self.assertIn("its header has 2 names on one line over column 1: 'Wick', 'Colour'", failures)
+
+    def test_a_rows_second_line_carries_on_its_name_and_a_cell(self):
+        rows = list(self.ROWS)
+        rows.insert(1, [(64, '(dipped)'), centred(200, 'Gold')])
+        out, report = self.read(self.lines(rows))
+        self.assertEqual(report['errors'], [])
+        self.assertEqual(out[0]['block']['rows'][0], ['Reed (dipped)', 'Bright Yellow Green Gold', '2'])
+
+    def test_a_cell_on_a_second_line_across_two_columns_cells_is_refused(self):
+        rows = list(self.ROWS)
+        rows.insert(1, [(64, '(dipped)'), (180, 'Gold and Silver Leaf')])      # from 180 to 268: over Hours
+        out, report = self.read(self.lines(rows))
+        self.assertFalse(any(l.get('block') for l in out))
+        # (with it, no blank runs down the table at all: listed, and left as text)
+        self.assertEqual([t['text'] for t in report['not_tables']], ['Wick Colour Hours'])
+        # it is the cell that is refused: without it the lines read by their own gaps
+        _, _, _, failures, _ = entry_text._read_table(self.lines(rows)[0], self.lines(rows)[1:], (), None, [], (),
+                                                       by_gaps=True)
+        self.assertEqual(failures, ["a cell reaches across the cells of two columns: 'Gold and Silver Leaf'"])
+
+    def test_a_cell_pushed_along_by_a_long_cell_before_it_lines_up(self):
+        rows = [[(60, 'Lamp'), (150, '1 hour')],
+                [(60, 'A very long lamp name'), (156, '2 hours')],        # the name ends at 150.25
+                [(60, 'Small lamp'), (150, '3 hours')]]
+        lines = [tight(200.0, [(60, 'Lamp'), (150, 'Burns')], True)] + [tight(211.0 + 11 * i, r) for i, r in enumerate(rows)]
+        out, report = self.read(lines)
+        self.assertEqual(report['errors'], [])
+        self.assertEqual(out[0]['block']['rows'][1], ['A very long lamp name', '2 hours'])
+        self.assertIn("in column 2 (Burns), '2 hours' starts right of the column's line", report['tables'][0]['how_read'][1])
+        # set further along than a gap after the long cell, it lines up with nothing
+        rows[1] = [(60, 'A very long lamp name'), (175, '2 hours')]
+        lines = [tight(200.0, [(60, 'Lamp'), (150, 'Burns')], True)] + [tight(211.0 + 11 * i, r) for i, r in enumerate(rows)]
+        out, report = self.read(lines)
+        self.assertFalse(any(l.get('block') for l in out))
 
 
 if __name__ == '__main__':

@@ -22,7 +22,8 @@ The plan's `lists` names each one:
 `columns` names the header row's columns as printed, where a name takes several words ("Spell
 Name", "Time to cast"): the header's words must spell them out in order, and each name is one
 column. `page_column` names the column holding each row's page, where it isn't the last (Page
-first, a count after the prerequisites).
+first, a count after the prerequisites). `no_page_column` (true) is for a list that prints no
+page at all (a list of counts worked out from another book): no column is checked for pages.
 `flush_right` names columns set flush with their header's right edge, where the column before runs
 in under that header (a count after long prerequisites): a word is the column's only when it is
 the row's last, ends at that edge and stands apart from the word before. `blank` names cells the
@@ -51,7 +52,7 @@ and writes nothing. The header printed again over each part is credited to the w
 """
 import re
 
-from entry_text import blocks_from_lines, fix_case, join_lines, mark_paragraphs, plain, slugify, table_data
+from entry_text import blocks_from_lines, fix_case, is_table_header, join_lines, mark_paragraphs, plain, slugify, table_data
 from equipment_tables import aligned, cells_of
 
 PAGES = re.compile(r'^\d+(?:\s*,\s*\d+)*$')
@@ -102,7 +103,8 @@ def split_run_on(grid, columns, report, where):
 
 
 def is_header(l, first_word):
-    return bool(l.get('heading')) and bool(l.get('words')) and l['words'][0][0] == first_word
+    # (set as a heading, or in bold italics at the text's size, as a text table's header is)
+    return bool(l.get('heading') or is_table_header(l)) and bool(l.get('words')) and l['words'][0][0] == first_word
 
 
 def header_over(l, header):
@@ -234,7 +236,8 @@ def flush_right(header, rows, grid, columns, names, starts=frozenset()):
 def read_part(header, over, rows, report, where, vocab, spec=None, used=None):
     """One part of a list (a half or a page) -> (columns, rows of cells, failures). The list's plan
     may give its `columns` (header names of several words), `page_column` (the column holding each
-    row's page; the last, if not given), `flush_right`, `blank`, `split` and `cells`."""
+    row's page; the last, if not given) or `no_page_column`, `flush_right`, `blank`, `split` and
+    `cells`."""
     failures = []
     spec = spec or {}
     used = {'cells': set(), 'blank': set(), 'split': set()} if used is None else used
@@ -310,7 +313,7 @@ def read_part(header, over, rows, report, where, vocab, spec=None, used=None):
                                  for b in blank) for k, c in enumerate(row)):
             failures.append(f'p{header["page"]}: the row {label!r} has an empty cell (every cell prints a mark, but '
                             f'those the plan\'s `blank` names): {dict(zip(columns, row))}')
-        if not PAGES.match(row[pk]):
+        if not spec.get('no_page_column') and not PAGES.match(row[pk]):
             failures.append(f'p{header["page"]}: the row {label!r} ' +
                             (f'ends {row[pk]!r}' if pk == len(columns) - 1 else f'has {row[pk]!r} under {columns[pk]!r}') +
                             ', not a page')
