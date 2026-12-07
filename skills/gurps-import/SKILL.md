@@ -165,6 +165,12 @@ PDF or anything read from it into the repo.
      A trait list's header row may be set in bold italics at the text's size, as a text table's
      is; a list that prints no page at all (counts worked out from another book) takes the
      plan's `no_page_column`.
+   - A text table whose cells are centred in their columns, so that no blank runs down
+     between two of them, is read by each line's own gaps without an option (said in its
+     `how_read`). A table set across the page with no tint, which hides the gutters, is
+     placed by the plan's layout `tables_across` (PAGE=TOP,BOTTOM, its first and last
+     baselines). Trait names printed after a word for what they are ("New Spell: ...")
+     are read by the list's `prefixes`, each its own kind of trait.
 2. Check it's the chapter it should be: its first heading matches the chapter
    list. If not, say so and stop.
 3. Look at a few pages with `--text` and at the page images where the layout is

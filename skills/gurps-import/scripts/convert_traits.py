@@ -110,7 +110,12 @@ can also say:
     "See ..." line and no cost: the line is its `see`. A pointer whose write-up has its name in the
     chapter (a group's trait) takes the slug `<slug>-list` and `adds-to` the write-up; the report's
     `pointers` lists every one;
-  * `"line": "points"` for a template's point total, read into `points`.
+  * `"line": "points"` for a template's point total, read into `points`;
+  * `"prefixes": {"New Spell:": {...}}` for names printed after a word for what they are ("New
+    Spell: Call Heron", "New Flaw/Gift: Fickle Tide"): such a name is read without it (the name as
+    printed stays in `printed_name`), as the trait its spec says, which stands over the list's own
+    (`category`, `kind`, `line`, `labels`, `no_cost_line`...); `{}` keeps the list's. The report's
+    `prefixed_names` lists each. Headings of the section's text among them go in `not_traits`.
 
 A section can be a list of creatures instead: `"creatures": {"kind": "animal", "name_size": 10.9,
 "group_size": 13.9}`. A heading at either size whose text holds a stat line ("ST 4; DX 14; ...",
@@ -551,7 +556,9 @@ def convert_chapter(layout, plan, taken=None, words=None, dictionary=None, skill
         elif not head[0].get('synthetic'):          # (a name the plan gave a panel is no printed heading)
             report['left_out'].append({'page': head[0]['page'], 'text': title_printed,
                                        'why': 'a heading with nothing under it but other entries'})
+        list_spec = t
         for m, j in enumerate(starts):
+            t = list_spec
             name_run = inner[j][1]
             member_cost = []
             if j in member_at:
@@ -568,6 +575,15 @@ def convert_chapter(layout, plan, taken=None, words=None, dictionary=None, skill
                 report['errors'].append(f'p{page}: {printed!r}: words after the type icons; if this is not a '
                                         f'trait\'s name, list it in the plan\'s not_traits')
                 continue
+            # A name printed after a word for what it is ("New Spell: Call Heron"): read without it,
+            # as the trait the list's `prefixes` says it is (its spec over the list's own).
+            prefix = next((p_ for p_ in t.get('prefixes', {}) if name.startswith(p_) and name[len(p_):].strip()), None)
+            with_prefix = name
+            if prefix:
+                t = dict(list_spec, **t['prefixes'][prefix])
+                name = name[len(prefix):].strip()
+                report.setdefault('prefixed_names', []).append({'page': page, 'printed': with_prefix, 'name': name,
+                                                                'category': t['category'], 'kind': t['kind']})
             # marks a list prints after a name (a dagger for "takes a specialty", /TL for a
             # skill that differs by tech level): fields of their own, and off the name
             marked_as = {field: False for field in t.get('marks', {}).values()}
@@ -576,7 +592,7 @@ def convert_chapter(layout, plan, taken=None, words=None, dictionary=None, skill
                 mk = next(x for x in t['marks'] if bare.endswith(x))
                 marked_as[t['marks'][mk]] = True
                 bare = bare[:-len(mk)].rstrip()
-            as_printed, name = name, bare
+            as_printed, name = with_prefix, bare
             printed_name, key = name, rename_key(page, name, title)
             if key and renames[key].get('size') and not near(name_run[0]['size'], renames[key]['size']):
                 key = None                        # the rename names the other of a name (a group's, set larger)
