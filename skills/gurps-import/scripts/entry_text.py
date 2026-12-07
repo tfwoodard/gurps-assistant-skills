@@ -1481,3 +1481,49 @@ def with_keyed_lists(lines, report, where, vocab=None):
         out.append(merge_lines([x for run in items for x in run], block))
         i = j
     return out
+
+
+# --- names set in columns ------------------------------------------------------------------------
+
+def with_name_columns(lines, report, where, specs):
+    """Lines -> the same lines with each run of names set in columns, with no header, as one line
+    carrying a list block (a list of spells in three columns, alphabetical down each). `specs`
+    are the plan's for this entry: {"page", "first": the opening words of the run's first line,
+    "lines": how many lines it runs}. Each line is parted at its own gaps (own_cells); every line
+    must give as many names as the first, each column's names must share a left edge, and the
+    lines must stand one under another at the text's leading. The names are read down each column
+    in turn, and the list is noted in the report's `name_columns`. A run not found, or one that
+    fails a check, is an error, and its lines are left as they were."""
+    out = list(lines)
+    for spec in specs:
+        at = next((k for k, l in enumerate(out) if l['page'] == spec['page'] and not l.get('block') and
+                   plain(l['text']).startswith(spec['first'])), None)
+        shown = f'{where} (p{spec["page"]}): the names in columns from {spec["first"]!r}'
+        if at is None:
+            report['errors'].append(f'{shown}: no such line')
+            continue
+        run = out[at:at + spec['lines']]
+        cells = [own_cells(l['words'], l['size']) for l in run]
+        n = len(cells[0])
+        problems = []
+        if len(run) < spec['lines'] or n < 2:
+            problems.append(f'{len(run)} lines of {n} names, where the plan says {spec["lines"]} lines in columns')
+        problems += [f'line {k + 1} gives {len(c)} names, not {n}: {run[k]["text"]!r}' for k, c in enumerate(cells)
+                     if len(c) != n]
+        problems += [f'line {k + 1} is not under the one before it: {run[k]["text"]!r}' for k in range(1, len(run))
+                     if (run[k]['page'], run[k]['column'], run[k].get('box')) !=
+                     (run[0]['page'], run[0]['column'], run[0].get('box')) or
+                     not 0 < run[k]['baseline'] - run[k - 1]['baseline'] <= ROW_LEADING * run[0]['size']]
+        if not problems:
+            for c in range(n):
+                edges = [cs[c][0][1] for cs in cells]
+                if max(edges) - min(edges) > ALIGN_TOLERANCE:
+                    problems.append(f'the names of column {c + 1} do not share a left edge')
+        if problems:
+            report['errors'].append(f'{shown} were not read: ' + '; '.join(problems))
+            continue
+        items = [' '.join(w[0] for w in cs[c]) for c in range(n) for cs in cells]
+        report.setdefault('name_columns', []).append({'entry': where, 'page': spec['page'], 'columns': n,
+                                                      'names': len(items)})
+        out[at:at + len(run)] = [merge_lines(run, {'type': 'list', 'ordered': False, 'items': items})]
+    return out

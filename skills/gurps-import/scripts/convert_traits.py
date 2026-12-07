@@ -82,7 +82,9 @@ take a `category` ("tables", for a section that is a reference table, with `fiel
 `printed_name`). A box that carries on an entry on the next page, under its title again, says
 `continues` with that entry's ref: its text goes on at the end of it. `hanging_lists` names entries
 whose text is items set with hanging indents and no label style ("Wet wick: -2", its later lines set
-in): each item is a paragraph (entry_text.hanging_items). A list's `traits`
+in): each item is a paragraph (entry_text.hanging_items). `name_columns` ([{entry, page, first,
+lines}]) names runs of names set in columns with no header (a list of spells in three columns):
+each is read as a list, down each column in turn, with checks (entry_text.with_name_columns). A list's `traits`
 can also say:
 
   * `"line": "skill"` when the line under a name is an attribute and a difficulty ("IQ/Hard"), and
@@ -163,7 +165,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from entry_text import (FOOTNOTE_MARK, SMALL_WORDS, blocks_from_lines, fix_case, hanging_items,  # noqa: E402
-                        is_table_header, join_lines,
+                        is_table_header, join_lines, with_name_columns,
                         mark_paragraphs, marked, plain, slugify, table_block, vocabulary, with_keyed_lists,
                         with_text_tables)
 from render_entry import render  # noqa: E402
@@ -343,6 +345,7 @@ def convert_chapter(layout, plan, taken=None, words=None, dictionary=None, skill
     entries = list(table_entries)           # (category, entry)
     pointer_entries = []                    # (category, entry): a name over a "See ..." line
     used_hanging = set()
+    used_name_columns = set()               # ids of the plan's name_columns whose entry was read
 
     def add(category, name, first, section, fields, content_lines, level, base_size, extra=None):
         where = f'{category}/{slugify(name)}'
@@ -356,6 +359,10 @@ def convert_chapter(layout, plan, taken=None, words=None, dictionary=None, skill
         if where in plan.get('hanging_lists', []):
             hanging_items(content_lines)
             used_hanging.add(where)
+        columns = [s for s in plan.get('name_columns', []) if s['entry'] == where]
+        if columns:
+            content_lines = with_name_columns(content_lines, report, where, columns)
+            used_name_columns.update(id(s) for s in columns)
         content_lines = with_text_tables(content_lines, report, where,
                                          [tuple(c) for c in plan.get('blank_cells', {}).get(where, [])])
         content_lines = with_keyed_lists(content_lines, report, where, vocab)
@@ -1128,6 +1135,9 @@ def convert_chapter(layout, plan, taken=None, words=None, dictionary=None, skill
             report['errors'].append(f'plan entry {ref} matches no entry of the chapter')
     for ref in set(plan.get('hanging_lists', [])) - used_hanging:
         report['errors'].append(f'plan hanging_lists: {ref} matches no entry of the chapter')
+    for spec in plan.get('name_columns', []):
+        if id(spec) not in used_name_columns:
+            report['errors'].append(f'plan name_columns: {spec["entry"]} matches no entry of the chapter')
     # filled-in character sheets (the layout's `sheets`): each read into the entry the plan names
     attach_sheets(out, plan, layout, report)
     for category, _ in out:
