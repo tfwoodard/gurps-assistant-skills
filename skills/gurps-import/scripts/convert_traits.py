@@ -79,7 +79,9 @@ A plan `entries` key may carry a page ("rules/example-contd@18") to reach one of
 of one name in the chapter (a running example's parts, each titled the same). An entry there may
 take a `category` ("tables", for a section that is a reference table, with `fields` `about` and
 `roll`) and a `name` (the table's own, where the heading over it is another: the heading stays in
-`printed_name`). A box that carries on an entry on the next page, under its title again, says
+`printed_name`), or a `title`: the whole of a title the page sets in two sizes, read as two
+headings ("FEN LORE" over "AND THE OWL"), which names it with no `printed_name` (the report's
+`titles`). A box that carries on an entry on the next page, under its title again, says
 `continues` with that entry's ref: its text goes on at the end of it. `hanging_lists` names entries
 whose text is items set with hanging indents and no label style ("Wet wick: -2", its later lines set
 in): each item is a paragraph (entry_text.hanging_items). `name_columns` ([{entry, page, first,
@@ -134,6 +136,15 @@ the next trait, goes to the section's own entry ("ESP Abilities" after "ESP Tale
 `split_labelled` ({ref: {fields, except}}) makes each paragraph of that entry that opens with a
 label ("*Body of Air:* ...") an entry of its own, named by the label, with the paragraphs after
 it, adding to the entry it came from; a label in `except` ("Note") stays with that entry.
+`split_out` ([{entry, label or heading, category, fields, name, paragraphs, relations}]) makes
+one part of an entry an entry of its own, of any category: the paragraph opening with that label,
+or the text under that heading (the heading goes with it), with what follows up to the next
+heading or labelled paragraph, or `paragraphs` paragraphs in all (a labelled one counts as the
+first); text after it stays with the entry ("New forms of a disadvantage" as labelled paragraphs
+in a panel of rules, then a closing word on them all). It is named by the label or heading
+(`name` names it otherwise, the label kept as `printed_name`), its section is the entry it came
+from, and it takes only the `relations` the plan gives. The report's `split_out` lists each;
+a part not found, or short of its paragraphs, is an error.
 `labelled_under` ({"headings": {heading: kind}, "category": ...}) does the same for every entry
 of the chapter, but only for the labelled paragraphs under one of those headings (up to the next
 heading): each becomes an entry of that category and kind, its field `special_to` the entry it
@@ -264,6 +275,23 @@ def table_like(l):
     word space."""
     ws = l.get('words') or []
     return any(b[1] - a[2] > 2.5 * l['size'] for a, b in zip(ws, ws[1:]))
+
+
+def page_of(lines, owner, text):
+    """The page a paragraph or heading of an entry starts on: that of the first line, on the entry's
+    page or after, that opens with the same words (a label may be printed in two entries' text: the
+    first such line in the chapter can be the other's)."""
+    said = plain(text).lower().split()
+    for l in lines:
+        if l['page'] < owner['page']:
+            continue
+        words = plain(l['text']).lower().split()
+        if words and words[-1].endswith('-'):
+            words = words[:-1]                   # a word broken at the line's end
+        n = min(6, len(words), len(said))
+        if n >= min(3, len(said)) and words[:n] == said[:n]:
+            return l['page']
+    return owner['page']
 
 
 def convert_chapter(layout, plan, taken=None, words=None, dictionary=None, skill_lookup=None):
@@ -963,7 +991,7 @@ def convert_chapter(layout, plan, taken=None, words=None, dictionary=None, skill
             m = LABELLED.match(b.get('text', '')) if b['type'] == 'paragraph' else None
             if m and m.group('label') not in how.get('except', []):
                 label = m.group('label')
-                page = next((l['page'] for l in lines if plain(l['text']).startswith(label + ':')), owner['page'])
+                page = page_of(lines, owner, b['text'])
                 current = {'slug': slugify(label), 'name': label, 'source': source, 'chapter': chapter,
                            'section': owner['name'], 'page': page, 'fields': dict(how.get('fields', {})),
                            'level': owner.get('level', 2) + 1, 'content': [dict(b, text=m.group('rest'))],
@@ -979,6 +1007,66 @@ def convert_chapter(layout, plan, taken=None, words=None, dictionary=None, skill
         owner['content'] = keep
         entries += [(category, e) for e in new]
         report.setdefault('split', []).append({'entry': ref, 'into': [e['name'] for e in new]})
+
+    # --- single parts of an entry that are entries of their own, of another category ----------
+    # (a panel of rules holding two new disadvantages, each a labelled paragraph; a modifier set
+    # under a small heading inside a section of rules)
+    for spec in plan.get('split_out', []):
+        owner = next((e for c, e in entries if f'{c}/{e["slug"]}' == spec['entry']), None)
+        if owner is None:
+            report['errors'].append(f'plan split_out: {spec["entry"]} is no entry of the chapter')
+            continue
+        start = None
+        for i, b in enumerate(owner['content']):
+            if 'label' in spec:
+                m = LABELLED.match(b.get('text', '')) if b['type'] == 'paragraph' else None
+                if m and m.group('label').strip() == spec['label']:
+                    start, first, printed = i, [dict(b, text=m.group('rest'))], spec['label']
+                    break
+            elif b['type'] == 'heading' and b.get('text') == spec.get('heading'):
+                start, first, printed = i, [], spec['heading']
+                break
+        if start is None:
+            what = f'label {spec["label"]!r}' if 'label' in spec else f'heading {spec.get("heading")!r}'
+            report['errors'].append(f'plan split_out: {spec["entry"]} has no {what}')
+            continue
+        # What follows goes with it, never past a heading: as many paragraphs as the plan's
+        # `paragraphs` says (a labelled one counts as its first), or else up to the next labelled
+        # paragraph. Text after it stays with the entry it came from.
+        end = start + 1
+        while end < len(owner['content']):
+            b = owner['content'][end]
+            if b['type'] == 'heading':
+                break
+            if 'paragraphs' in spec:
+                if len(first) + (end - start - 1) >= spec['paragraphs']:
+                    break
+            elif b['type'] == 'paragraph' and LABELLED.match(b.get('text', '')):
+                break
+            end += 1
+        part = first + owner['content'][start + 1:end]
+        if not part:
+            report['errors'].append(f'plan split_out: {printed!r} in {spec["entry"]} has no text')
+            continue
+        if 'paragraphs' in spec and len(part) < spec['paragraphs']:
+            report['errors'].append(f'plan split_out: {printed!r} in {spec["entry"]} has {len(part)} paragraphs '
+                                    f'before a heading or the end, not {spec["paragraphs"]}')
+            continue
+        name = spec.get('name', printed)
+        page = page_of(lines, owner, owner['content'][start].get('text', ''))
+        # its section: the entry it came from, by the whole title when the plan gives one
+        section = plan.get('entries', {}).get(spec['entry'], {}).get('title') or owner['name']
+        e = {'slug': slugify(name), 'name': name, 'source': source, 'chapter': chapter, 'section': section,
+             'page': page, 'fields': dict(spec.get('fields', {})), 'level': owner.get('level', 2) + 1,
+             'content': part, 'relations': list(spec.get('relations', []))}
+        if name != printed:
+            e['fields']['printed_name'] = printed
+        if not e['relations']:
+            del e['relations']
+        owner['content'] = owner['content'][:start] + owner['content'][end:]
+        entries.append((spec['category'], e))
+        report.setdefault('split_out', []).append({'entry': f'{spec["category"]}/{e["slug"]}', 'from': spec['entry'],
+                                                   'blocks': len(part)})
 
     # --- labelled paragraphs under the headings the plan names: entries of their own -----------
     # ("New Special Enhancements" in a note on an advantage, each "*Name*: ..." a modifier of it)
@@ -1000,8 +1088,7 @@ def convert_chapter(layout, plan, taken=None, words=None, dictionary=None, skill
                 m = LABELLED.match(b.get('text', '')) if heading and b['type'] == 'paragraph' else None
                 if m:
                     label = m.group('label').strip()
-                    page = next((l['page'] for l in lines if plain(l['text']).startswith(label + ':')),
-                                owner['page'])
+                    page = page_of(lines, owner, b['text'])
                     current = {'slug': slugify(label), 'name': label, 'source': source, 'chapter': chapter,
                                'section': owner['name'], 'page': page,
                                'fields': {'kind': kinds[heading], 'special_to': owner['name']},
@@ -1100,7 +1187,12 @@ def convert_chapter(layout, plan, taken=None, words=None, dictionary=None, skill
             # over the Lamp Table); the heading stays in `printed_name`
             e['fields']['printed_name'] = e['name']
             e['name'], e['slug'] = ep['name'], slugify(ep['name'])
-        if ep.get('category') or ep.get('name'):
+        if ep.get('title') and ep['title'] != e['name']:
+            # the whole of a title the page sets over two lines in two sizes, which read as two
+            # headings ("FEN LORE" over "AND THE OWL"): named as printed, so no printed_name
+            e['name'], e['slug'] = ep['title'], slugify(ep['title'])
+            report.setdefault('titles', []).append({'entry': f'{category}/{e["slug"]}', 'was': ref})
+        if ep.get('category') or ep.get('name') or ep.get('title'):
             ref = f'{category}/{e["slug"]}'
             if ref in seen:
                 report['errors'].append(f'{ref}: the plan\'s entries give a second entry of this chapter this '
